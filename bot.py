@@ -297,7 +297,20 @@ def validate_report_line(raw, cycle_id):
         if by_name:
             errors.append("명단의 소속·구역과 다릅니다. 등록: " + ", ".join(by_name))
         else:
-            errors.append(f"명단에 없는 이름입니다: {name!r}. 이름 뒤 숫자까지 정확히 적어 주세요.")
+            base_name = re.sub(r"[0-9]+$", "", name)
+            numbering_matches = []
+            for registered in MEMBERS:
+                registered_org, registered_team, registered_name = registered.split("/")
+                if (registered_org == org and registered_team == team
+                        and re.sub(r"[0-9]+$", "", registered_name) == base_name):
+                    numbering_matches.append(registered_name)
+            if len(numbering_matches) == 1:
+                errors.append(f"넘버링 {numbering_matches[0]} 입니다")
+            elif numbering_matches:
+                errors.append("동명이인이 있습니다. 명단에서 본인 이름을 확인해 주세요: "
+                              + ", ".join(sorted(numbering_matches)))
+            else:
+                errors.append(f"명단에 없는 이름입니다: {name!r}. 구역과 이름을 확인해 주세요.")
 
     if is_video:
         allowed = report_times(cycle_id)
