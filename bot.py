@@ -288,7 +288,7 @@ def validate_report_line(raw, cycle_id):
         org, team, name, kind, status = parts
 
     if org != "창조":
-        errors.append(f"{org or '빈칸'}이 아닌 창조로 하세요.")
+        errors.append(f"{org or '빈칸'}가 아닌 창조로 하세요.")
     if team not in {"1", "2", "3", "4", "5", "6"}:
         errors.append(f"구역은 1~6 중 명단에 있는 번호여야 합니다. 입력: {team!r}")
     member = f"{org}/{team}/{name}"
