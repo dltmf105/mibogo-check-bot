@@ -266,7 +266,12 @@ def validate_report_line(raw, cycle_id):
         return None, label, list(dict.fromkeys(errors))
 
     if len(parts) not in (5, 7):
-        if re.search(r"영상(?:줌|대면)", line):
+        missing_time_slash = re.match(r"(8시|12시|19시반|21시반|그외)창조/", line)
+        if missing_time_slash:
+            errors.append(f"{missing_time_slash.group(1)} 뒤에 /가 없습니다.")
+        elif len(parts) == 6 and parts[0] == "창조":
+            errors.append("보고 시간이 없습니다. 시간/창조/구역/이름/구분/영상/방식으로 적어 주세요.")
+        elif re.search(r"영상(?:줌|대면)", line):
             errors.append("영상 뒤에 /가 없습니다. 영상/줌 또는 영상/대면으로 적어 주세요.")
         elif re.search(r"(?:정시|대체)영상", line):
             errors.append("정시 또는 대체 뒤에 /가 없습니다. 정시/영상 또는 대체/영상으로 적어 주세요.")
@@ -302,18 +307,21 @@ def validate_report_line(raw, cycle_id):
                 + f"·그외입니다. 입력: {time!r}"
             )
         if time == "그외":
-            if kind != "대체":
-                errors.append(f"그외 보고는 {kind or '빈칸'}이 아닌 대체로 하세요.")
-            if method not in {"줌", "대면"}:
-                errors.append("대체 영상 보고의 마지막 항목은 '줌' 또는 '대면'이어야 합니다.")
+            if kind not in {"대체", "기도"}:
+                errors.append(f"그외 보고는 {kind or '빈칸'}이 아닌 대체 또는 기도로 하세요.")
+            if kind == "기도":
+                if method != "대면":
+                    errors.append(f"기도 보고는 {method or '빈칸'}이 아닌 대면으로 하세요.")
+            elif method not in {"줌", "대면"}:
+                errors.append("대체 보고는 줌 또는 대면으로 하세요.")
         elif time in allowed:
             if kind != "정시":
                 errors.append(f"{time} 보고는 {kind or '빈칸'}이 아닌 정시로 하세요.")
             if method != "대면":
                 errors.append(f"{method or '빈칸'}이 아닌 대면으로 하세요.")
         else:
-            if kind not in {"정시", "대체"}:
-                errors.append("영상 보고 구분은 '정시' 또는 '대체'여야 합니다.")
+            if kind not in {"정시", "대체", "기도"}:
+                errors.append("영상 보고 구분은 정시·대체·기도 중 하나로 하세요.")
             if method not in {"줌", "대면"}:
                 errors.append("영상 보고의 마지막 항목은 '줌' 또는 '대면'이어야 합니다.")
         if media != "영상":
@@ -458,7 +466,7 @@ async def send_not_active_message(message):
 
 def make_format_message(cycle_id):
     times = ("12시", "19시반", "21시반") if cycle_id.startswith("WED_THU_") else ("8시", "12시", "19시반")
-    lines = ["📌 현재 회차 허용 양식", "", "그외/창조/3/이름/대체/영상/줌", "그외/창조/3/이름/대체/영상/대면"]
+    lines = ["📌 현재 회차 허용 양식", "", "그외/창조/3/이름/대체/영상/줌", "그외/창조/3/이름/대체/영상/대면", "그외/창조/3/이름/기도/영상/대면"]
     lines.extend(f"{time}/창조/3/이름/정시/영상/대면" for time in times)
     lines.extend(["창조/3/이름/구두전달/연락두절", "창조/3/이름/구두전달/친분만남", "창조/3/이름/구두전달/말씀전달", "", "구역·이름은 등록 명단대로 작성하세요. 이름 뒤 숫자도 포함해야 합니다.", "한 줄에 한 사람씩 작성하고 / 앞뒤 공백은 넣지 마세요."])
     return "\n".join(lines)
