@@ -249,14 +249,32 @@ def validate_report_line(raw, cycle_id):
     label = guess_report_label(parts, line)
     errors = []
     if any(p != p.strip() for p in parts):
-        errors.append("항목 앞뒤 공백이 있습니다. / 앞뒤 공백을 지워 주세요.")
+        errors.append("/ 앞뒤 공백을 지워 주세요.")
     if any(p == "" for p in parts):
-        errors.append("빈 항목이 있습니다. // 또는 마지막 /를 확인해 주세요.")
+        errors.append("/가 불필요하게 들어가 있습니다. // 또는 맨 앞·맨 끝의 /를 지워 주세요.")
+    # 빠진 / 위치를 알 수 있으면 위치까지 알려 줍니다.
+    # 잘못 쓴 문구를 자동 수정해서 완료 처리하지는 않습니다.
+    if "구두전달" in line and len(parts) != 5:
+        if re.search(r"구두전달(?:연락두절|친분만남|말씀전달)", line):
+            errors.append("구두전달 뒤에 /가 없습니다. 예: 구두전달/말씀전달")
+        elif re.search(r"[^/]구두전달", line):
+            errors.append("구두전달 앞에 /가 없습니다. 이름/구두전달로 적어 주세요.")
+        elif len(parts) < 5:
+            errors.append("/가 없거나 보고 내용이 빠져 있습니다. 창조/구역/이름/구두전달/상태로 적어 주세요.")
+        elif not any(part == "" for part in parts):
+            errors.append("구두전달 보고에 불필요한 항목이나 /가 있습니다. 창조/구역/이름/구두전달/상태로 적어 주세요.")
+        return None, label, list(dict.fromkeys(errors))
+
     if len(parts) not in (5, 7):
-        errors.append(
-            f"항목 수가 {len(parts)}개입니다. 영상 보고는 7개, 구두전달은 5개여야 합니다."
-        )
-        return None, label, errors
+        if re.search(r"영상(?:줌|대면)", line):
+            errors.append("영상 뒤에 /가 없습니다. 영상/줌 또는 영상/대면으로 적어 주세요.")
+        elif re.search(r"(?:정시|대체)영상", line):
+            errors.append("정시 또는 대체 뒤에 /가 없습니다. 정시/영상 또는 대체/영상으로 적어 주세요.")
+        elif len(parts) < 7 and not any(part == "" for part in parts):
+            errors.append("/가 없거나 보고 내용이 빠져 있습니다. 시간/창조/구역/이름/구분/영상/방식으로 적어 주세요.")
+        elif not any(part == "" for part in parts):
+            errors.append("불필요한 항목이나 /를 지워 주세요. 시간/창조/구역/이름/구분/영상/방식으로 적어 주세요.")
+        return None, label, list(dict.fromkeys(errors))
 
     is_video = len(parts) == 7
     if is_video:
@@ -265,7 +283,7 @@ def validate_report_line(raw, cycle_id):
         org, team, name, kind, status = parts
 
     if org != "창조":
-        errors.append(f"소속은 '창조'여야 합니다. 입력: {org!r}")
+        errors.append(f"{org or '빈칸'}이 아닌 창조로 하세요.")
     if team not in {"1", "2", "3", "4", "5", "6"}:
         errors.append(f"구역은 1~6 중 명단에 있는 번호여야 합니다. 입력: {team!r}")
     member = f"{org}/{team}/{name}"
@@ -285,21 +303,21 @@ def validate_report_line(raw, cycle_id):
             )
         if time == "그외":
             if kind != "대체":
-                errors.append("'그외' 시간은 '대체'로 적어야 합니다.")
+                errors.append(f"그외 보고는 {kind or '빈칸'}이 아닌 대체로 하세요.")
             if method not in {"줌", "대면"}:
                 errors.append("대체 영상 보고의 마지막 항목은 '줌' 또는 '대면'이어야 합니다.")
         elif time in allowed:
             if kind != "정시":
-                errors.append("정해진 시간의 보고는 '정시'로 적어야 합니다.")
+                errors.append(f"{time} 보고는 {kind or '빈칸'}이 아닌 정시로 하세요.")
             if method != "대면":
-                errors.append("정시 영상 보고의 마지막 항목은 '대면'이어야 합니다.")
+                errors.append(f"{method or '빈칸'}이 아닌 대면으로 하세요.")
         else:
             if kind not in {"정시", "대체"}:
                 errors.append("영상 보고 구분은 '정시' 또는 '대체'여야 합니다.")
             if method not in {"줌", "대면"}:
                 errors.append("영상 보고의 마지막 항목은 '줌' 또는 '대면'이어야 합니다.")
         if media != "영상":
-            errors.append(f"여섯 번째 항목은 '영상'이어야 합니다. 입력: {media!r}")
+            errors.append(f"{media or '빈칸'}이 아닌 영상으로 하세요.")
     else:
         if kind != "구두전달":
             errors.append(f"시간 없는 5항목 보고는 '구두전달'이어야 합니다. 입력: {kind!r}")
@@ -530,11 +548,9 @@ async def check(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if invalid:
         lines = ["⚠️ 양식 틀린 사람", ""]
         for number, label, reasons in invalid:
-            lines.append(f"{label} ({number}번째 줄)")
+            lines.append(label)
             lines.extend(f"- {reason}" for reason in reasons)
             lines.append("")
-        lines.append("위 오류 줄은 이번 입력에서 보고 완료로 처리하지 않았습니다.")
-        lines.append("같은 사람의 정상 보고가 이미 저장돼 있으면 기존 완료 기록은 유지됩니다.")
         await reply_in_chunks(message, "\n".join(lines))
 
     if not valid_reported:
