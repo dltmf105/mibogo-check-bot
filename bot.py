@@ -334,6 +334,64 @@ def validate_report_line(raw, cycle_id):
     return (member if not errors else None), label, errors
 
 
+
+def suggest_report(raw, cycle_id):
+    """확실히 고칠 수 있는 경우만 전체 수정안을 안내합니다. 저장에는 사용하지 않습니다."""
+    line = raw.strip()
+    parts = [part.strip() for part in line.split("/")]
+    if len(parts) == 7:
+        time, org, team, name, kind, media, method = parts
+        member = f"{org}/{team}/{name}"
+        if member in MEMBERS:
+            if time == "그외" and kind in {"대체", "기도"}:
+                if kind == "기도":
+                    method = "대면"
+                elif method not in {"줌", "대면"}:
+                    return None
+                candidate = f"{time}/{member}/{kind}/영상/{method}"
+            elif time in report_times(cycle_id):
+                candidate = f"{time}/{member}/정시/영상/대면"
+            else:
+                return None
+            if validate_report_line(candidate, cycle_id)[0]:
+                return candidate
+    if len(parts) == 5:
+        org, team, name, kind, status = parts
+        member = f"{org}/{team}/{name}"
+        if member in MEMBERS and status in ORAL_STATUSES:
+            candidate = f"{member}/구두전달/{status}"
+            if validate_report_line(candidate, cycle_id)[0]:
+                return candidate
+    # /나 공백만 잘못된 문구는 올바른 양식과 대조해 위치를 복구합니다.
+    compact = re.sub(r"\s+", "", line).replace("/", "")
+    matches = set()
+    for member in MEMBERS:
+        if member.replace("/", "") not in compact:
+            continue
+        candidates = [f"{time}/{member}/정시/영상/대면" for time in report_times(cycle_id)]
+        candidates += [f"그외/{member}/대체/영상/{method}" for method in ("줌", "대면")]
+        candidates += [f"그외/{member}/기도/영상/대면"]
+        candidates += [f"{member}/구두전달/{status}" for status in ORAL_STATUSES]
+        for candidate in candidates:
+            if candidate.replace("/", "") == compact:
+                matches.add(candidate)
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
+def format_invalid_reports(invalid, cycle_id):
+    lines = ["⚠️ 양식 틀린 사람", ""]
+    for number, label, raw, reasons in invalid:
+        lines.append(raw)
+        corrected = suggest_report(raw, cycle_id)
+        if corrected:
+            lines.append(f"->{corrected}")
+        else:
+            # 보고 시간·이름·방식을 확정할 수 없으면 임의로 정하지 않습니다.
+            lines.extend(f"- {reason}" for reason in reasons)
+        lines.append("")
+    return "\n".join(lines).rstrip()
+
+
 def parse_report_text(text, cycle_id):
     valid = set()
     invalid = []
@@ -347,7 +405,7 @@ def parse_report_text(text, cycle_id):
             continue
         member, label, errors = validate_report_line(raw, cycle_id)
         if errors:
-            invalid.append((number, label, errors))
+            invalid.append((number, label, line, errors))
         else:
             valid.add(member)
     return valid, invalid
@@ -554,12 +612,7 @@ async def check(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     valid_reported, invalid = parse_report_text(message.text or "", cycle_id)
     if invalid:
-        lines = ["⚠️ 양식 틀린 사람", ""]
-        for number, label, reasons in invalid:
-            lines.append(label)
-            lines.extend(f"- {reason}" for reason in reasons)
-            lines.append("")
-        await reply_in_chunks(message, "\n".join(lines))
+        await reply_in_chunks(message, format_invalid_reports(invalid, cycle_id))
 
     if not valid_reported:
         if not invalid:
