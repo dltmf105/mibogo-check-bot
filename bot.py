@@ -6,75 +6,37 @@ import logging
 import urllib.error
 import urllib.parse
 import urllib.request
-
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
-
 from telegram import Update
-from telegram.ext import (
-    ApplicationBuilder,
-    CommandHandler,
-    MessageHandler,
-    ContextTypes,
-    filters,
-)
+from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, ContextTypes, filters
 
-
-# =========================================================
-# 기본 설정
-# =========================================================
-
-logging.basicConfig(
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    level=logging.INFO,
-)
-
+logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
 logger = logging.getLogger(__name__)
-
 TOKEN = os.getenv("BOT_TOKEN", "").strip()
 WEBHOOK_URL = os.getenv("WEBHOOK_URL", "").strip()
 PORT = int(os.getenv("PORT", "10000"))
-
-SUPABASE_URL = os.getenv(
-    "SUPABASE_URL",
-    "",
-).strip().rstrip("/")
-
-SUPABASE_KEY = os.getenv(
-    "SUPABASE_KEY",
-    "",
-).strip()
-
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+SUPABASE_KEY = os.getenv("SUPABASE_KEY", "").strip()
 KST = ZoneInfo("Asia/Seoul")
 
-
 # =========================================================
-# 허용 사용자 설정
+# ★ 텔레그램 숫자 사용자 ID는 바로 여기에 입력하세요 ★
+# 예시 숫자 대신 본인의 실제 숫자 ID를 적으세요.
+# 여러 명이면 각 줄에 숫자를 적고 쉼표로 구분하세요.
+# 비워 두면 모든 사용자가 /reset을 포함한 기능을 사용할 수 있습니다.
 # =========================================================
-
 ALLOWED_USER_IDS = {
-    # 여기에 본인 텔레그램 숫자 ID 입력
-    # 예:
     # 498546317,
 }
 
 
-def is_allowed(update: Update) -> bool:
+def is_allowed(update):
     user = update.effective_user
-
-    if user is None:
-        return False
-
-    if not ALLOWED_USER_IDS:
-        return True
-
-    return user.id in ALLOWED_USER_IDS
+    return user is not None and (not ALLOWED_USER_IDS or user.id in ALLOWED_USER_IDS)
 
 
-# =========================================================
-# 전체 명단
-# =========================================================
-
+# 전체 명단: 이름 뒤 숫자도 정확히 검사합니다.
 MEMBERS = {
     "창조/1/최아선",
     "창조/1/김세연",
@@ -105,7 +67,6 @@ MEMBERS = {
     "창조/1/한헌영",
     "창조/1/황소윤",
     "창조/1/김영재",
-
     "창조/2/남완전",
     "창조/2/김이슬",
     "창조/2/박효범",
@@ -136,7 +97,6 @@ MEMBERS = {
     "창조/2/조찬익",
     "창조/2/최건우",
     "창조/2/한슬비",
-
     "창조/3/김수연3",
     "창조/3/기형진",
     "창조/3/김애림",
@@ -168,7 +128,6 @@ MEMBERS = {
     "창조/3/하세린",
     "창조/3/한수연2",
     "창조/3/지정우",
-
     "창조/4/허유림",
     "창조/4/박재연",
     "창조/4/배은빈",
@@ -199,7 +158,6 @@ MEMBERS = {
     "창조/4/최현준",
     "창조/4/황민수",
     "창조/4/이지수",
-
     "창조/5/김수화",
     "창조/5/문소원",
     "창조/5/고은지",
@@ -224,7 +182,6 @@ MEMBERS = {
     "창조/5/홍지석",
     "창조/5/김남수",
     "창조/5/유은섭",
-
     "창조/6/최보선",
     "창조/6/손주연",
     "창조/6/이규일",
@@ -253,838 +210,404 @@ MEMBERS = {
     "창조/6/문성준",
 }
 
-
-# =========================================================
-# 보고 문구 추출 정규식
-# =========================================================
-
-PATTERN = re.compile(
-    r"창조/\d+/[가-힣A-Za-z0-9_-]+"
-)
+# 엄격한 보고 양식 검사: 한 줄에 한 사람
+ORAL_STATUSES = {"연락두절", "친분만남", "말씀전달"}
 
 
-# =========================================================
-# 정렬
-# =========================================================
+def report_times(cycle_id):
+    if cycle_id.startswith("WED_THU_"):
+        return ("12시", "19시반", "21시반")
+    if cycle_id.startswith("SUN_MON_"):
+        return ("8시", "12시", "19시반")
+    raise ValueError("알 수 없는 보고 회차입니다.")
 
-def member_sort_key(item: str):
+
+def guess_report_label(parts, raw):
+    # 오류 안내용 식별이며 이 결과로 보고 완료 처리하지 않습니다.
+    for i, value in enumerate(parts):
+        if value.strip() == "창조" and i + 2 < len(parts):
+            return "/".join(p.strip() for p in parts[i:i + 3])
+    known_names = {m.split("/")[2] for m in MEMBERS}
+    matches = [p.strip() for p in parts if p.strip() in known_names]
+    if len(set(matches)) == 1:
+        return matches[0]
+    tokens = set(re.findall(r"[가-힣A-Za-z0-9_-]+", raw))
+    names = tokens & known_names
+    if len(names) == 1:
+        return next(iter(names))
+    # 소속이 틀린 경우에도 예상 이름 칸으로 안내
+    if len(parts) == 7:
+        return "/".join(p.strip() for p in parts[1:4])
+    if len(parts) == 5:
+        return "/".join(p.strip() for p in parts[:3])
+    return "이름 확인 불가"
+
+
+def validate_report_line(raw, cycle_id):
+    line = raw.strip()  # 붙여넣기로 생긴 줄 앞뒤 공백만 허용
+    parts = line.split("/")
+    label = guess_report_label(parts, line)
+    errors = []
+    if any(p != p.strip() for p in parts):
+        errors.append("항목 앞뒤 공백이 있습니다. / 앞뒤 공백을 지워 주세요.")
+    if any(p == "" for p in parts):
+        errors.append("빈 항목이 있습니다. // 또는 마지막 /를 확인해 주세요.")
+    if len(parts) not in (5, 7):
+        errors.append(
+            f"항목 수가 {len(parts)}개입니다. 영상 보고는 7개, 구두전달은 5개여야 합니다."
+        )
+        return None, label, errors
+
+    is_video = len(parts) == 7
+    if is_video:
+        time, org, team, name, kind, media, method = parts
+    else:
+        org, team, name, kind, status = parts
+
+    if org != "창조":
+        errors.append(f"소속은 '창조'여야 합니다. 입력: {org!r}")
+    if team not in {"1", "2", "3", "4", "5", "6"}:
+        errors.append(f"구역은 1~6 중 명단에 있는 번호여야 합니다. 입력: {team!r}")
+    member = f"{org}/{team}/{name}"
+    if member not in MEMBERS:
+        by_name = sorted(m for m in MEMBERS if m.split("/")[2] == name)
+        if by_name:
+            errors.append("명단의 소속·구역과 다릅니다. 등록: " + ", ".join(by_name))
+        else:
+            errors.append(f"명단에 없는 이름입니다: {name!r}. 이름 뒤 숫자까지 정확히 적어 주세요.")
+
+    if is_video:
+        allowed = report_times(cycle_id)
+        if time not in (*allowed, "그외"):
+            errors.append(
+                "이번 회차 허용 시간은 " + "·".join(allowed)
+                + f"·그외입니다. 입력: {time!r}"
+            )
+        if time == "그외":
+            if kind != "대체":
+                errors.append("'그외' 시간은 '대체'로 적어야 합니다.")
+            if method not in {"줌", "대면"}:
+                errors.append("대체 영상 보고의 마지막 항목은 '줌' 또는 '대면'이어야 합니다.")
+        elif time in allowed:
+            if kind != "정시":
+                errors.append("정해진 시간의 보고는 '정시'로 적어야 합니다.")
+            if method != "대면":
+                errors.append("정시 영상 보고의 마지막 항목은 '대면'이어야 합니다.")
+        else:
+            if kind not in {"정시", "대체"}:
+                errors.append("영상 보고 구분은 '정시' 또는 '대체'여야 합니다.")
+            if method not in {"줌", "대면"}:
+                errors.append("영상 보고의 마지막 항목은 '줌' 또는 '대면'이어야 합니다.")
+        if media != "영상":
+            errors.append(f"여섯 번째 항목은 '영상'이어야 합니다. 입력: {media!r}")
+    else:
+        if kind != "구두전달":
+            errors.append(f"시간 없는 5항목 보고는 '구두전달'이어야 합니다. 입력: {kind!r}")
+        if status not in ORAL_STATUSES:
+            errors.append("구두전달의 마지막 항목은 연락두절·친분만남·말씀전달 중 하나여야 합니다.")
+    return (member if not errors else None), label, errors
+
+
+def parse_report_text(text, cycle_id):
+    valid = set()
+    invalid = []
+    known_names = {m.split("/")[2] for m in MEMBERS}
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line:
+            continue
+        # 슬래시 없는 일반 제목은 건너뛰지만 보고로 보이는 줄은 오류로 안내
+        if "/" not in line and "창조" not in line and not any(n in line for n in known_names):
+            continue
+        member, label, errors = validate_report_line(raw, cycle_id)
+        if errors:
+            invalid.append((number, label, errors))
+        else:
+            valid.add(member)
+    return valid, invalid
+
+
+async def reply_in_chunks(message, text):
+    # 텔레그램 길이 제한을 넘지 않도록 긴 오류·명단을 분할
+    remaining = text
+    while remaining:
+        if len(remaining) <= 1800:
+            await message.reply_text(remaining)
+            break
+        cut = remaining.rfind("\n", 0, 1800)
+        if cut < 1:
+            cut = 1800
+        await message.reply_text(remaining[:cut])
+        remaining = remaining[cut:].lstrip("\n")
+
+
+
+def member_sort_key(item):
     try:
         _, team, name = item.split("/", 2)
-
-        return (
-            int(team),
-            name,
-        )
-
+        return int(team), name
     except (ValueError, IndexError):
-        return (
-            999999,
-            item,
-        )
+        return 999999, item
 
 
-# =========================================================
-# 현재 회차
-#
-# 일요일 + 월요일 = 같은 회차
-# 수요일 + 목요일 = 같은 회차
-#
-# Python weekday()
-# 월=0 / 화=1 / 수=2 / 목=3 / 금=4 / 토=5 / 일=6
-# =========================================================
-
-def get_current_cycle_id() -> str | None:
+def get_current_cycle_id():
     now = datetime.now(KST)
-    weekday = now.weekday()
-
-    # 일요일: 새 일·월 회차 시작
-    if weekday == 6:
-        sunday = now.date()
-
-        return f"SUN_MON_{sunday.isoformat()}"
-
-    # 월요일: 전날 일요일과 동일한 회차
-    if weekday == 0:
-        sunday = (
-            now - timedelta(days=1)
-        ).date()
-
-        return f"SUN_MON_{sunday.isoformat()}"
-
-    # 수요일: 새 수·목 회차 시작
-    if weekday == 2:
-        wednesday = now.date()
-
-        return f"WED_THU_{wednesday.isoformat()}"
-
-    # 목요일: 전날 수요일과 동일한 회차
-    if weekday == 3:
-        wednesday = (
-            now - timedelta(days=1)
-        ).date()
-
-        return f"WED_THU_{wednesday.isoformat()}"
-
-    # 화요일 / 금요일 / 토요일
+    day = now.weekday()
+    if day == 6:
+        return f"SUN_MON_{now.date().isoformat()}"
+    if day == 0:
+        return f"SUN_MON_{(now - timedelta(days=1)).date().isoformat()}"
+    if day == 2:
+        return f"WED_THU_{now.date().isoformat()}"
+    if day == 3:
+        return f"WED_THU_{(now - timedelta(days=1)).date().isoformat()}"
     return None
 
 
-# =========================================================
-# Supabase REST 요청
-# =========================================================
-
-def supabase_request(
-    method: str,
-    table_and_query: str,
-    body=None,
-    prefer: str | None = None,
-):
-    url = (
-        f"{SUPABASE_URL}"
-        f"/rest/v1/"
-        f"{table_and_query}"
-    )
-
+def supabase_request(method, table_and_query, body=None, prefer=None):
+    url = f"{SUPABASE_URL}/rest/v1/{table_and_query}"
     headers = {
         "apikey": SUPABASE_KEY,
         "Content-Type": "application/json",
         "Accept": "application/json",
         "User-Agent": "missing-report-bot/1.0",
     }
-
-    # 기존 eyJ 형태의 service_role 키 사용 시
     if SUPABASE_KEY.startswith("eyJ"):
-        headers["Authorization"] = (
-            f"Bearer {SUPABASE_KEY}"
-        )
-
+        headers["Authorization"] = f"Bearer {SUPABASE_KEY}"
     if prefer:
         headers["Prefer"] = prefer
-
-    encoded_body = None
-
-    if body is not None:
-        encoded_body = json.dumps(
-            body,
-            ensure_ascii=False,
-        ).encode("utf-8")
-
-    request = urllib.request.Request(
-        url=url,
-        data=encoded_body,
-        headers=headers,
-        method=method,
-    )
-
+    data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
+    request = urllib.request.Request(url=url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(
-            request,
-            timeout=20,
-        ) as response:
-
+        with urllib.request.urlopen(request, timeout=20) as response:
             raw = response.read()
-
-            if not raw:
-                return None
-
-            return json.loads(
-                raw.decode("utf-8")
-            )
-
+            return json.loads(raw.decode("utf-8")) if raw else None
     except urllib.error.HTTPError as exc:
-        error_body = (
-            exc.read()
-            .decode(
-                "utf-8",
-                errors="replace",
-            )
-        )
-
-        logger.error(
-            "Supabase HTTP 오류 %s: %s",
-            exc.code,
-            error_body,
-        )
-
+        logger.error("Supabase HTTP 오류 %s: %s", exc.code, exc.read().decode("utf-8", errors="replace"))
         raise
-
-    except urllib.error.URLError as exc:
-        logger.error(
-            "Supabase 연결 오류: %s",
-            exc,
-        )
-
-        raise
-
     except Exception:
-        logger.exception(
-            "Supabase 요청 중 오류 발생"
-        )
-
+        logger.exception("Supabase 요청 오류")
         raise
 
 
-# =========================================================
-# 현재 회차 보고자 불러오기
-# =========================================================
-
-def load_reported(
-    cycle_id: str,
-) -> set[str]:
-
-    query = urllib.parse.urlencode(
-        {
-            "select": "member",
-            "cycle_id": f"eq.{cycle_id}",
-        }
-    )
-
-    result = supabase_request(
-        "GET",
-        f"reported_members?{query}",
-    )
-
+def load_reported(cycle_id):
+    query = urllib.parse.urlencode({"select": "member", "cycle_id": f"eq.{cycle_id}"})
+    result = supabase_request("GET", f"reported_members?{query}")
     if result is None:
         return set()
-
     if not isinstance(result, list):
-        raise RuntimeError(
-            "Supabase 응답 형식이 올바르지 않습니다."
-        )
-
-    reported = set()
-
-    for row in result:
-
-        if not isinstance(row, dict):
-            continue
-
-        member = str(
-            row.get(
-                "member",
-                "",
-            )
-        ).strip()
-
-        if member in MEMBERS:
-            reported.add(member)
-
-    return reported
+        raise RuntimeError("Supabase 응답 형식이 올바르지 않습니다.")
+    return {str(row.get("member", "")).strip() for row in result
+            if isinstance(row, dict) and str(row.get("member", "")).strip() in MEMBERS}
 
 
-# =========================================================
-# 새 보고자 저장
-# =========================================================
-
-def add_reported_members(
-    cycle_id: str,
-    members: set[str],
-) -> None:
-
+def add_reported_members(cycle_id, members):
     if not members:
         return
-
-    rows = [
-        {
-            "cycle_id": cycle_id,
-            "member": member,
-        }
-        for member in sorted(
-            members,
-            key=member_sort_key,
-        )
-    ]
-
-    query = urllib.parse.urlencode(
-        {
-            "on_conflict": "cycle_id,member",
-        }
-    )
-
-    supabase_request(
-        "POST",
-        f"reported_members?{query}",
-        body=rows,
-        prefer=(
-            "resolution=ignore-duplicates,"
-            "return=minimal"
-        ),
-    )
+    rows = [{"cycle_id": cycle_id, "member": member}
+            for member in sorted(members, key=member_sort_key)]
+    query = urllib.parse.urlencode({"on_conflict": "cycle_id,member"})
+    supabase_request("POST", f"reported_members?{query}", body=rows,
+                     prefer="resolution=ignore-duplicates,return=minimal")
 
 
-# =========================================================
-# 현재 회차 초기화
-#
-# 오직 /reset에서만 호출
-# =========================================================
-
-def delete_current_cycle(
-    cycle_id: str,
-) -> None:
-
-    query = urllib.parse.urlencode(
-        {
-            "cycle_id": f"eq.{cycle_id}",
-        }
-    )
-
-    supabase_request(
-        "DELETE",
-        f"reported_members?{query}",
-        prefer="return=minimal",
-    )
+def delete_current_cycle(cycle_id):
+    query = urllib.parse.urlencode({"cycle_id": f"eq.{cycle_id}"})
+    supabase_request("DELETE", f"reported_members?{query}", prefer="return=minimal")
 
 
-# =========================================================
-# 미보고자 계산
-# =========================================================
-
-def calculate_missing(
-    reported: set[str],
-) -> list[str]:
-
-    return sorted(
-        MEMBERS - reported,
-        key=member_sort_key,
-    )
+def calculate_missing(reported):
+    return sorted(MEMBERS - reported, key=member_sort_key)
 
 
-# =========================================================
-# 미보고 명단 메시지 작성
-# =========================================================
-
-def make_missing_message(
-    missing: list[str],
-) -> str:
-
+def make_missing_message(missing):
     if not missing:
         return "🎉 전원 보고 완료!"
-
-    result = [
-        "[미보고명단]",
-    ]
-
+    lines = ["[미보고명단]"]
     current_team = None
-
     for person in missing:
-
-        try:
-            _, team, _ = person.split(
-                "/",
-                2,
-            )
-
-        except ValueError:
-            result.append(person)
-            continue
-
+        _, team, _ = person.split("/", 2)
         if current_team != team:
+            lines.append(f"\n{team}구역")
             current_team = team
-
-            result.append(
-                f"\n{team}구역"
-            )
-
-        result.append(person)
-
-    return "\n".join(result)
+        lines.append(person)
+    return "\n".join(lines)
 
 
-# =========================================================
-# 집계하지 않는 요일 안내
-# =========================================================
-
-async def send_not_active_message(
-    message,
-):
-    await message.reply_text(
-        "📌 오늘은 보고 집계일이 아닙니다.\n\n"
-        "보고 집계는 아래 요일에만 가능합니다.\n\n"
-        "일요일 · 월요일\n"
-        "수요일 · 목요일"
-    )
+async def send_not_active_message(message):
+    await message.reply_text("📌 오늘은 보고 집계일이 아닙니다.\n\n집계일: 일요일·월요일 / 수요일·목요일")
 
 
-# =========================================================
-# /start
-#
-# 안내문과 미보고 명단을 별도 메시지로 전송
-# 초기화 기능 없음
-# =========================================================
+def make_format_message(cycle_id):
+    times = ("12시", "19시반", "21시반") if cycle_id.startswith("WED_THU_") else ("8시", "12시", "19시반")
+    lines = ["📌 현재 회차 허용 양식", "", "그외/창조/3/이름/대체/영상/줌", "그외/창조/3/이름/대체/영상/대면"]
+    lines.extend(f"{time}/창조/3/이름/정시/영상/대면" for time in times)
+    lines.extend(["창조/3/이름/구두전달/연락두절", "창조/3/이름/구두전달/친분만남", "창조/3/이름/구두전달/말씀전달", "", "구역·이름은 등록 명단대로 작성하세요. 이름 뒤 숫자도 포함해야 합니다.", "한 줄에 한 사람씩 작성하고 / 앞뒤 공백은 넣지 마세요."])
+    return "\n".join(lines)
 
-async def start(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-):
 
+# /myid는 사용 권한 설정 전에도 자기 자신의 숫자 ID만 확인할 수 있습니다.
+async def myid(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_message is not None and update.effective_user is not None:
+        await update.effective_message.reply_text(f"내 텔레그램 사용자 ID: {update.effective_user.id}")
+
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_allowed(update):
         return
-
     message = update.effective_message
-
     if message is None:
         return
-
     cycle_id = get_current_cycle_id()
-
     if cycle_id is None:
-        await send_not_active_message(
-            message
-        )
+        await send_not_active_message(message)
         return
-
     try:
-        reported = await asyncio.to_thread(
-            load_reported,
-            cycle_id,
-        )
-
+        reported = await asyncio.to_thread(load_reported, cycle_id)
     except Exception:
-        await message.reply_text(
-            "⚠️ 저장된 보고 기록을 불러오는 중 오류가 발생했습니다."
-        )
+        await message.reply_text("⚠️ 저장된 보고 기록을 불러오는 중 오류가 발생했습니다.")
         return
-
-    missing = calculate_missing(
-        reported
-    )
-
-    # 첫 번째 메시지: 안내문
-    await message.reply_text(
+    await reply_in_chunks(message,
         "✅ 미보고 확인봇이 실행 중입니다.\n\n"
-        "보고 내용을 그대로 붙여넣어 주세요.\n\n"
-        "일요일과 월요일은 같은 보고 회차입니다.\n"
-        "수요일과 목요일은 같은 보고 회차입니다.\n"
-        "월요일과 목요일에는 앞날의 기록이 그대로 유지됩니다.\n\n"
-        "📌 /status : 현재 미보고 명단 확인\n"
-        "📌 /reset : 현재 회차 기록 초기화"
-    )
-
-    # 두 번째 메시지: 미보고 명단
-    await message.reply_text(
-        make_missing_message(
-            missing
-        )
-    )
+        "한 줄에 한 사람씩 전체 양식으로 보내 주세요.\n"
+        "명단과 시간·구분·영상·방식이 모두 맞아야 완료 처리됩니다.\n"
+        "틀린 보고는 이름과 오류 이유를 안내합니다.\n\n"
+        "일요일·월요일은 같은 회차, 수요일·목요일은 같은 회차입니다.\n"
+        "월요일·목요일에도 전날 기록이 유지됩니다.\n\n"
+        "/status : 현재 미보고 명단\n/reset : 현재 회차 기록 초기화\n/myid : 내 텔레그램 숫자 ID 확인")
+    await reply_in_chunks(message, make_format_message(cycle_id))
+    await reply_in_chunks(message, make_missing_message(calculate_missing(reported)))
 
 
-# =========================================================
-# /status
-#
-# 현재 미보고 명단만 전송
-# 초기화 기능 없음
-# =========================================================
-
-async def status(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-):
-
+async def status(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_allowed(update):
         return
-
     message = update.effective_message
-
     if message is None:
         return
-
     cycle_id = get_current_cycle_id()
-
     if cycle_id is None:
-        await send_not_active_message(
-            message
-        )
+        await send_not_active_message(message)
         return
-
     try:
-        reported = await asyncio.to_thread(
-            load_reported,
-            cycle_id,
-        )
-
+        reported = await asyncio.to_thread(load_reported, cycle_id)
     except Exception:
-        await message.reply_text(
-            "⚠️ 저장된 보고 기록을 불러오는 중 오류가 발생했습니다."
-        )
+        await message.reply_text("⚠️ 저장된 보고 기록을 불러오는 중 오류가 발생했습니다.")
         return
-
-    missing = calculate_missing(
-        reported
-    )
-
-    await message.reply_text(
-        make_missing_message(
-            missing
-        )
-    )
+    await reply_in_chunks(message, make_missing_message(calculate_missing(reported)))
 
 
-# =========================================================
-# /reset
-#
-# 직접 명령했을 때만 현재 회차 초기화
-# =========================================================
-
-async def reset(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-):
-
+async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_allowed(update):
         return
-
     message = update.effective_message
-
     if message is None:
         return
-
     cycle_id = get_current_cycle_id()
-
     if cycle_id is None:
-        await send_not_active_message(
-            message
-        )
+        await send_not_active_message(message)
         return
-
     try:
-        await asyncio.to_thread(
-            delete_current_cycle,
-            cycle_id,
-        )
-
+        await asyncio.to_thread(delete_current_cycle, cycle_id)
     except Exception:
-        await message.reply_text(
-            "⚠️ 보고 기록 초기화 중 오류가 발생했습니다."
-        )
+        await message.reply_text("⚠️ 보고 기록 초기화 중 오류가 발생했습니다.")
         return
-
-    await message.reply_text(
-        "♻️ 현재 회차 기록을 모두 초기화했습니다.\n"
-        "전체 명단에서 새로 집계를 시작합니다."
-    )
+    await message.reply_text("♻️ 현재 회차 기록을 모두 초기화했습니다.\n전체 명단에서 새로 집계합니다.")
 
 
-# =========================================================
-# 일반 보고 처리
-# =========================================================
-
-async def check(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-):
-
+async def check(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_allowed(update):
         return
-
     message = update.effective_message
-
     if message is None:
         return
-
     cycle_id = get_current_cycle_id()
-
-    # 화요일 / 금요일 / 토요일에는 보고 처리 안 함
     if cycle_id is None:
-        await send_not_active_message(
-            message
-        )
+        await send_not_active_message(message)
         return
 
-    text = message.text or ""
+    valid_reported, invalid = parse_report_text(message.text or "", cycle_id)
+    if invalid:
+        lines = ["⚠️ 양식 틀린 사람", ""]
+        for number, label, reasons in invalid:
+            lines.append(f"{label} ({number}번째 줄)")
+            lines.extend(f"- {reason}" for reason in reasons)
+            lines.append("")
+        lines.append("위 오류 줄은 이번 입력에서 보고 완료로 처리하지 않았습니다.")
+        lines.append("같은 사람의 정상 보고가 이미 저장돼 있으면 기존 완료 기록은 유지됩니다.")
+        await reply_in_chunks(message, "\n".join(lines))
 
-    found_reported = {
-        item.strip()
-        for item in PATTERN.findall(
-            text
-        )
-    }
-
-    valid_reported = (
-        found_reported
-        & MEMBERS
-    )
-
-    # 명단과 일치하지 않는 이름을 따로 찾음
-    invalid_reported = (
-        found_reported
-        - MEMBERS
-    )
-
-    # 명단과 일치하지 않는 이름이 있으면 안내
-    if invalid_reported:
-        invalid_list = sorted(
-            invalid_reported,
-            key=member_sort_key,
-        )
-
-        await message.reply_text(
-            "⚠️ 양식 틀린 사람\n\n"
-            + "\n".join(invalid_list)
-        )
-
-    # 정상 보고자가 없는 경우 잘못된 명단만 알리고 종료
     if not valid_reported:
-        if not invalid_reported:
+        if not invalid:
             await message.reply_text(
-                "⚠️ 명단에서 일치하는 보고자를 찾지 못했습니다.\n\n"
-                "보고 문구가 아래 형식인지 확인해 주세요.\n"
-                "예: 창조/1/김아린"
+                "⚠️ 보고 양식으로 확인할 수 있는 줄이 없습니다.\n"
+                "한 줄에 한 사람씩 전체 보고 문구를 보내 주세요.\n"
+                "예: 그외/창조/3/김애림/대체/영상/줌\n"
+                "예: 창조/3/김애림/구두전달/말씀전달"
             )
         return
 
-    # 현재 회차의 기존 보고자 조회
     try:
-        accumulated_reported = (
-            await asyncio.to_thread(
-                load_reported,
-                cycle_id,
-            )
-        )
-
+        accumulated = await asyncio.to_thread(load_reported, cycle_id)
     except Exception:
-        await message.reply_text(
-            "⚠️ 기존 보고 기록을 불러오는 중 오류가 발생했습니다."
-        )
+        await message.reply_text("⚠️ 기존 보고 기록을 불러오는 중 오류가 발생했습니다.")
         return
-
-    already_reported = (
-        valid_reported
-        & accumulated_reported
-    )
-
-    newly_added = (
-        valid_reported
-        - accumulated_reported
-    )
-
-    # 새 보고자만 Supabase에 추가
+    already = valid_reported & accumulated
+    newly_added = valid_reported - accumulated
     if newly_added:
         try:
-            await asyncio.to_thread(
-                add_reported_members,
-                cycle_id,
-                newly_added,
-            )
-
+            await asyncio.to_thread(add_reported_members, cycle_id, newly_added)
         except Exception:
-            await message.reply_text(
-                "⚠️ 보고 기록 저장 중 오류가 발생했습니다."
-            )
+            await message.reply_text("⚠️ 보고 기록 저장 중 오류가 발생했습니다.")
             return
-
-    # 저장 후 실제 DB 상태 다시 조회
     try:
-        updated_reported = (
-            await asyncio.to_thread(
-                load_reported,
-                cycle_id,
-            )
-        )
-
+        updated = await asyncio.to_thread(load_reported, cycle_id)
     except Exception:
-        await message.reply_text(
-            "⚠️ 저장된 보고 기록을 다시 확인하는 중 오류가 발생했습니다."
-        )
+        await message.reply_text("⚠️ 저장된 보고 기록을 다시 확인하는 중 오류가 발생했습니다.")
         return
-
-    missing = calculate_missing(
-        updated_reported
-    )
-
-    missing_message = make_missing_message(
-        missing
-    )
-
-    # 이미 보고한 사람이 포함된 경우
-    if already_reported:
-
-        already_list = sorted(
-            already_reported,
-            key=member_sort_key,
-        )
-
-        already_message = (
-            "ℹ️ 이미 보고 완료된 사람이 포함되어 있습니다.\n\n"
-            + "\n".join(
-                already_list
-            )
-        )
-
+    if already:
+        notice = "ℹ️ 이미 보고 완료된 사람\n\n" + "\n".join(sorted(already, key=member_sort_key))
         if newly_added:
-
-            new_list = sorted(
-                newly_added,
-                key=member_sort_key,
-            )
-
-            new_message = (
-                "\n\n✅ 새로 보고 완료\n\n"
-                + "\n".join(
-                    new_list
-                )
-            )
-
-        else:
-            new_message = ""
-
-        # 안내 메시지와 미보고 명단 따로 전송
-        await message.reply_text(
-            already_message
-            + new_message
-        )
-
-        await message.reply_text(
-            missing_message
-        )
-
-        return
-
-    # 전부 새로운 보고자라면 미보고 명단만 전송
-    await message.reply_text(
-        missing_message
-    )
+            notice += "\n\n✅ 새로 보고 완료\n\n" + "\n".join(sorted(newly_added, key=member_sort_key))
+        await reply_in_chunks(message, notice)
+    await reply_in_chunks(message, make_missing_message(calculate_missing(updated)))
 
 
-# =========================================================
-# 오류 처리
-# =========================================================
 
-async def error_handler(
-    update: object,
-    context: ContextTypes.DEFAULT_TYPE,
-):
-
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
     if context.error:
-        logger.error(
-            "텔레그램 업데이트 처리 중 오류 발생",
-            exc_info=(
-                type(context.error),
-                context.error,
-                context.error.__traceback__,
-            ),
-        )
+        logger.error("텔레그램 업데이트 처리 중 오류 발생", exc_info=(type(context.error), context.error, context.error.__traceback__))
 
 
-# =========================================================
-# 환경변수 확인
-# =========================================================
-
-def validate_environment() -> None:
-
-    if not TOKEN:
-        raise RuntimeError(
-            "BOT_TOKEN 환경변수가 설정되지 않았습니다."
-        )
-
-    if not WEBHOOK_URL:
-        raise RuntimeError(
-            "WEBHOOK_URL 환경변수가 설정되지 않았습니다."
-        )
-
-    if not SUPABASE_URL:
-        raise RuntimeError(
-            "SUPABASE_URL 환경변수가 설정되지 않았습니다."
-        )
-
-    if not SUPABASE_KEY:
-        raise RuntimeError(
-            "SUPABASE_KEY 환경변수가 설정되지 않았습니다."
-        )
-
-    if not SUPABASE_URL.startswith(
-        "https://"
-    ):
-        raise RuntimeError(
-            "SUPABASE_URL은 https://로 시작해야 합니다."
-        )
-
+def validate_environment():
+    for name, value in (("BOT_TOKEN", TOKEN), ("WEBHOOK_URL", WEBHOOK_URL), ("SUPABASE_URL", SUPABASE_URL), ("SUPABASE_KEY", SUPABASE_KEY)):
+        if not value:
+            raise RuntimeError(f"{name} 환경변수가 설정되지 않았습니다.")
+    if not SUPABASE_URL.startswith("https://"):
+        raise RuntimeError("SUPABASE_URL은 https://로 시작해야 합니다.")
     if "/rest/v1" in SUPABASE_URL:
-        raise RuntimeError(
-            "SUPABASE_URL에는 /rest/v1을 넣으면 안 됩니다."
-        )
+        raise RuntimeError("SUPABASE_URL에는 /rest/v1을 넣으면 안 됩니다.")
+    if not (SUPABASE_KEY.startswith("sb_secret_") or SUPABASE_KEY.startswith("eyJ")):
+        raise RuntimeError("SUPABASE_KEY에는 sb_secret_ 키 또는 service_role 키를 입력해야 합니다.")
 
-    if not (
-        SUPABASE_KEY.startswith("sb_secret_")
-        or SUPABASE_KEY.startswith("eyJ")
-    ):
-        raise RuntimeError(
-            "SUPABASE_KEY에는 sb_secret_ 키 또는 "
-            "service_role 키를 입력해야 합니다."
-        )
-
-
-# =========================================================
-# 봇 실행
-# =========================================================
 
 def main():
-
     validate_environment()
-
-    base_url = WEBHOOK_URL.rstrip("/")
-
     webhook_path = "telegram"
-
-    full_webhook_url = (
-        f"{base_url}/{webhook_path}"
-    )
-
-    app = (
-        ApplicationBuilder()
-        .token(TOKEN)
-        .build()
-    )
-
-    app.add_handler(
-        CommandHandler(
-            "start",
-            start,
-        )
-    )
-
-    app.add_handler(
-        CommandHandler(
-            "status",
-            status,
-        )
-    )
-
-    app.add_handler(
-        CommandHandler(
-            "reset",
-            reset,
-        )
-    )
-
-    app.add_handler(
-        MessageHandler(
-            filters.TEXT
-            & ~filters.COMMAND,
-            check,
-        )
-    )
-
-    app.add_error_handler(
-        error_handler
-    )
-
-    logger.info(
-        "미보고 확인봇 웹훅 실행 시작"
-    )
-
+    full_webhook_url = f"{WEBHOOK_URL.rstrip('/')}/{webhook_path}"
+    app = ApplicationBuilder().token(TOKEN).build()
+    app.add_handler(CommandHandler("myid", myid))
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("status", status))
+    app.add_handler(CommandHandler("reset", reset))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, check))
+    app.add_error_handler(error_handler)
+    logger.info("미보고 확인봇 웹훅 실행 시작")
     app.run_webhook(
-        listen="0.0.0.0",
-        port=PORT,
-        url_path=webhook_path,
-        webhook_url=full_webhook_url,
-        cert=None,
-        key=None,
-        drop_pending_updates=False,
-        allowed_updates=[
-            "message",
-        ],
-        close_loop=True,
-        stop_signals=None,
+        listen="0.0.0.0", port=PORT, url_path=webhook_path,
+        webhook_url=full_webhook_url, cert=None, key=None,
+        drop_pending_updates=False, allowed_updates=["message"],
+        close_loop=True, stop_signals=None,
     )
 
 
