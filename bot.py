@@ -292,16 +292,22 @@ def validate_report_line(raw, cycle_id):
     if team not in {"1", "2", "3", "4", "5", "6"}:
         errors.append(f"구역은 1~6 중 명단에 있는 번호여야 합니다. 입력: {team!r}")
     member = f"{org}/{team}/{name}"
-    if member not in MEMBERS:
+    # 창조 오타는 위에서 안내하므로 명단 검사는 구역·이름만 별도로 확인
+    if f"창조/{team}/{name}" not in MEMBERS:
         by_name = sorted(m for m in MEMBERS if m.split("/")[2] == name)
         if by_name:
-            errors.append("명단의 소속·구역과 다릅니다. 등록: " + ", ".join(by_name))
+            registered_teams = sorted({m.split("/")[1] for m in by_name}, key=int)
+            if team in {"1", "2", "3", "4", "5", "6"}:
+                if len(registered_teams) == 1:
+                    errors.append(f"{team}구역이 아닌 {registered_teams[0]}구역으로 하세요.")
+                else:
+                    errors.append("구역을 확인해 주세요. 등록 구역: " + ", ".join(registered_teams))
         else:
             base_name = re.sub(r"[0-9]+$", "", name)
             numbering_matches = []
             for registered in MEMBERS:
                 registered_org, registered_team, registered_name = registered.split("/")
-                if (registered_org == org and registered_team == team
+                if (registered_org == "창조" and registered_team == team
                         and re.sub(r"[0-9]+$", "", registered_name) == base_name):
                     numbering_matches.append(registered_name)
             if len(numbering_matches) == 1:
