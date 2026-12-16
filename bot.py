@@ -273,8 +273,8 @@ def validate_report_line(raw, cycle_id):
             errors.append("보고 시간이 없습니다. 시간/창조/구역/이름/구분/영상/방식으로 적어 주세요.")
         elif re.search(r"영상(?:줌|대면)", line):
             errors.append("영상 뒤에 /가 없습니다. 영상/줌 또는 영상/대면으로 적어 주세요.")
-        elif re.search(r"(?:정시|대체)영상", line):
-            errors.append("정시 또는 대체 뒤에 /가 없습니다. 정시/영상 또는 대체/영상으로 적어 주세요.")
+        elif re.search(r"(?:정시|대체|기도|내복)영상", line):
+            errors.append("보고 구분 뒤에 /가 없습니다. 정시/영상·대체/영상·기도/영상·내복/영상으로 적어 주세요.")
         elif len(parts) < 7 and not any(part == "" for part in parts):
             errors.append("/가 없거나 보고 내용이 빠져 있습니다. 시간/창조/구역/이름/구분/영상/방식으로 적어 주세요.")
         elif not any(part == "" for part in parts):
@@ -288,7 +288,7 @@ def validate_report_line(raw, cycle_id):
         org, team, name, kind, status = parts
 
     if org != "창조":
-        errors.append(f"{org or '빈칸'}가 아닌 창조로 하세요.")
+        errors.append(f"{org or '빈칸'}이 아닌 창조로 하세요.")
     if team not in {"1", "2", "3", "4", "5", "6"}:
         errors.append(f"구역은 1~6 중 명단에 있는 번호여야 합니다. 입력: {team!r}")
     member = f"{org}/{team}/{name}"
@@ -326,11 +326,11 @@ def validate_report_line(raw, cycle_id):
                 + f"·그외입니다. 입력: {time!r}"
             )
         if time == "그외":
-            if kind not in {"대체", "기도"}:
-                errors.append(f"그외 보고는 {kind or '빈칸'}이 아닌 대체 또는 기도로 하세요.")
-            if kind == "기도":
+            if kind not in {"대체", "기도", "내복"}:
+                errors.append(f"그외 보고는 {kind or '빈칸'}이 아닌 대체·기도·내복 중 하나로 하세요.")
+            if kind in {"기도", "내복"}:
                 if method != "대면":
-                    errors.append(f"기도 보고는 {method or '빈칸'}이 아닌 대면으로 하세요.")
+                    errors.append(f"{kind} 보고는 {method or '빈칸'}이 아닌 대면으로 하세요.")
             elif method not in {"줌", "대면"}:
                 errors.append("대체 보고는 줌 또는 대면으로 하세요.")
         elif time in allowed:
@@ -339,8 +339,8 @@ def validate_report_line(raw, cycle_id):
             if method != "대면":
                 errors.append(f"{method or '빈칸'}이 아닌 대면으로 하세요.")
         else:
-            if kind not in {"정시", "대체", "기도"}:
-                errors.append("영상 보고 구분은 정시·대체·기도 중 하나로 하세요.")
+            if kind not in {"정시", "대체", "기도", "내복"}:
+                errors.append("영상 보고 구분은 정시·대체·기도·내복 중 하나로 하세요.")
             if method not in {"줌", "대면"}:
                 errors.append("영상 보고의 마지막 항목은 '줌' 또는 '대면'이어야 합니다.")
         if media != "영상":
@@ -362,8 +362,8 @@ def suggest_report(raw, cycle_id):
         time, org, team, name, kind, media, method = parts
         member = f"{org}/{team}/{name}"
         if member in MEMBERS:
-            if time == "그외" and kind in {"대체", "기도"}:
-                if kind == "기도":
+            if time == "그외" and kind in {"대체", "기도", "내복"}:
+                if kind in {"기도", "내복"}:
                     method = "대면"
                 elif method not in {"줌", "대면"}:
                     return None
@@ -389,7 +389,7 @@ def suggest_report(raw, cycle_id):
             continue
         candidates = [f"{time}/{member}/정시/영상/대면" for time in report_times(cycle_id)]
         candidates += [f"그외/{member}/대체/영상/{method}" for method in ("줌", "대면")]
-        candidates += [f"그외/{member}/기도/영상/대면"]
+        candidates += [f"그외/{member}/{kind}/영상/대면" for kind in ("기도", "내복")]
         candidates += [f"{member}/구두전달/{status}" for status in ORAL_STATUSES]
         for candidate in candidates:
             if candidate.replace("/", "") == compact:
@@ -406,7 +406,13 @@ def format_invalid_reports(invalid, cycle_id):
             lines.append(f"->{corrected}")
         else:
             # 보고 시간·이름·방식을 확정할 수 없으면 임의로 정하지 않습니다.
-            lines.extend(f"- {reason}" for reason in reasons)
+            for reason in reasons:
+                if "넘버링 " in reason:
+                    lines.append(f"- {reason}")
+                elif "하세요" in reason or "주세요" in reason:
+                    lines.append(f"- {reason}")
+                else:
+                    lines.append(f"- {reason} 확인 후 수정해 주세요.")
         lines.append("")
     return "\n".join(lines).rstrip()
 
@@ -543,7 +549,7 @@ async def send_not_active_message(message):
 
 def make_format_message(cycle_id):
     times = ("12시", "19시반", "21시반") if cycle_id.startswith("WED_THU_") else ("8시", "12시", "19시반")
-    lines = ["📌 현재 회차 허용 양식", "", "그외/창조/3/이름/대체/영상/줌", "그외/창조/3/이름/대체/영상/대면", "그외/창조/3/이름/기도/영상/대면"]
+    lines = ["📌 현재 회차 허용 양식", "", "그외/창조/3/이름/대체/영상/줌", "그외/창조/3/이름/대체/영상/대면", "그외/창조/3/이름/기도/영상/대면", "그외/창조/3/이름/내복/영상/대면"]
     lines.extend(f"{time}/창조/3/이름/정시/영상/대면" for time in times)
     lines.extend(["창조/3/이름/구두전달/연락두절", "창조/3/이름/구두전달/친분만남", "창조/3/이름/구두전달/말씀전달", "", "구역·이름은 등록 명단대로 작성하세요. 이름 뒤 숫자도 포함해야 합니다.", "한 줄에 한 사람씩 작성하고 / 앞뒤 공백은 넣지 마세요."])
     return "\n".join(lines)
@@ -577,7 +583,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "틀린 보고는 이름과 오류 이유를 안내합니다.\n\n"
         "일요일·월요일은 같은 회차, 수요일·목요일은 같은 회차입니다.\n"
         "월요일·목요일에도 전날 기록이 유지됩니다.\n\n"
-        "/status : 현재 미보고 명단\n/reset : 현재 회차 기록 초기화\n/myid : 내 텔레그램 숫자 ID 확인")
+        "/status : 현재 미보고 명단\n/reset : 현재 회차 기록 초기화\n/remove 창조/구역/이름 : 한 사람 보고 취소\n/myid : 내 텔레그램 숫자 ID 확인")
     await reply_in_chunks(message, make_format_message(cycle_id))
     await reply_in_chunks(message, make_missing_message(calculate_missing(reported)))
 
@@ -670,6 +676,64 @@ async def check(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 
+
+
+def delete_reported_member(cycle_id, member):
+    # 전체 명단이 아닌 현재 회차의 해당 사람 완료 기록만 삭제
+    query = urllib.parse.urlencode({
+        "cycle_id": f"eq.{cycle_id}",
+        "member": f"eq.{member}",
+    })
+    supabase_request("DELETE", f"reported_members?{query}", prefer="return=minimal")
+
+
+async def remove_report(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update):
+        return
+    message = update.effective_message
+    if message is None:
+        return
+    cycle_id = get_current_cycle_id()
+    if cycle_id is None:
+        await send_not_active_message(message)
+        return
+    requested = " ".join(context.args).strip()
+    if not requested:
+        await message.reply_text(
+            "📌 보고 완료 취소 방법\n/remove 창조/2/최건우\n\n"
+            "현재 회차의 해당 사람만 취소하고 미보고 명단으로 돌립니다.\n"
+            "이름만 입력해도 되지만 동명이인은 구역까지 입력해 주세요."
+        )
+        return
+    if requested in MEMBERS:
+        member = requested
+    else:
+        matches = sorted((m for m in MEMBERS if m.split("/")[2] == requested), key=member_sort_key)
+        if len(matches) > 1:
+            await reply_in_chunks(message, "⚠️ 같은 이름이 여러 명입니다. 아래 명단 중 하나를 구역까지 입력해 주세요.\n\n"
+                                  + "\n".join(f"/remove {m}" for m in matches))
+            return
+        if not matches:
+            await message.reply_text("⚠️ 명단에서 찾을 수 없습니다. 구역과 이름 뒤 숫자까지 정확히 입력해 주세요.\n예: /remove 창조/2/최건우")
+            return
+        member = matches[0]
+    try:
+        reported = await asyncio.to_thread(load_reported, cycle_id)
+        if member not in reported:
+            await message.reply_text(f"ℹ️ {member}님은 현재 회차에 저장된 보고 완료 기록이 없습니다.")
+            return
+        await asyncio.to_thread(delete_reported_member, cycle_id, member)
+        updated = await asyncio.to_thread(load_reported, cycle_id)
+    except Exception:
+        await message.reply_text("⚠️ 보고 취소 또는 결과 확인 중 오류가 발생했습니다. /status로 현재 상태를 확인해 주세요.")
+        return
+    if member in updated:
+        await message.reply_text("⚠️ 해당 사람이 여전히 보고 완료 상태입니다. 새 보고가 들어왔는지 확인해 주세요.")
+        return
+    await message.reply_text(f"↩️ 보고 완료 취소\n\n{member}\n\n현재 회차의 미보고 명단으로 되돌렸습니다.")
+    await reply_in_chunks(message, make_missing_message(calculate_missing(updated)))
+
+
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
     if context.error:
         logger.error("텔레그램 업데이트 처리 중 오류 발생", exc_info=(type(context.error), context.error, context.error.__traceback__))
@@ -696,6 +760,7 @@ def main():
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("status", status))
     app.add_handler(CommandHandler("reset", reset))
+    app.add_handler(CommandHandler("remove", remove_report))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, check))
     app.add_error_handler(error_handler)
     logger.info("미보고 확인봇 웹훅 실행 시작")
