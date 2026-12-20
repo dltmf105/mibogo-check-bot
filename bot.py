@@ -1,4 +1,6 @@
 import os
+import time as clock
+from telegram.error import NetworkError, BadRequest
 import re
 import json
 import asyncio
@@ -13,6 +15,7 @@ from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, Con
 
 logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
 logger = logging.getLogger(__name__)
+logging.getLogger("httpx").setLevel(logging.WARNING)
 TOKEN = os.getenv("BOT_TOKEN", "").strip()
 WEBHOOK_URL = os.getenv("WEBHOOK_URL", "").strip()
 PORT = int(os.getenv("PORT", "10000"))
@@ -51,13 +54,10 @@ MEMBERS = {
     "창조/1/박민혁",
     "창조/1/반진후",
     "창조/1/송예주",
-    "창조/1/심지수",
-    "창조/1/유하은",
     "창조/1/이덕희",
     "창조/1/이상민",
     "창조/1/이소평",
     "창조/1/이은혜",
-    "창조/1/이태현",
     "창조/1/이혜연",
     "창조/1/임장혁",
     "창조/1/정우혁",
@@ -86,11 +86,9 @@ MEMBERS = {
     "창조/2/윤소영",
     "창조/2/윤주혜",
     "창조/2/이람희",
-    "창조/2/이사민",
     "창조/2/이유진3",
     "창조/2/이지영",
     "창조/2/전영훈",
-    "창조/2/정서",
     "창조/2/정유빈",
     "창조/2/정은진",
     "창조/2/정주호",
@@ -142,34 +140,26 @@ MEMBERS = {
     "창조/4/박시은1",
     "창조/4/서예린",
     "창조/4/양은우",
-    "창조/4/용명우",
     "창조/4/유지은",
     "창조/4/윤나름",
-    "창조/4/이덕주",
     "창조/4/이상철",
-    "창조/4/이수민2",
-    "창조/4/정두리",
     "창조/4/정수",
     "창조/4/정애리",
     "창조/4/정현주2",
     "창조/4/정효섭",
     "창조/4/최수호",
     "창조/4/최인영",
-    "창조/4/최현준",
     "창조/4/황민수",
     "창조/4/이지수",
     "창조/5/김수화",
     "창조/5/문소원",
-    "창조/5/고은지",
     "창조/5/김세령",
     "창조/5/김유권",
     "창조/5/김주연",
     "창조/5/김하늘",
     "창조/5/김형준1",
     "창조/5/박유찬",
-    "창조/5/박찬우",
     "창조/5/박평화",
-    "창조/5/범순철",
     "창조/5/신정민",
     "창조/5/이정인",
     "창조/5/이주미",
@@ -177,10 +167,6 @@ MEMBERS = {
     "창조/5/장은혜",
     "창조/5/장혜진",
     "창조/5/전덕성",
-    "창조/5/조강산",
-    "창조/5/채기영",
-    "창조/5/홍지석",
-    "창조/5/김남수",
     "창조/5/유은섭",
     "창조/6/최보선",
     "창조/6/손주연",
@@ -188,16 +174,12 @@ MEMBERS = {
     "창조/6/강경호",
     "창조/6/고영건",
     "창조/6/김다운",
-    "창조/6/김선우1",
     "창조/6/김예림",
     "창조/6/김은설",
-    "창조/6/김종원",
     "창조/6/김주영",
-    "창조/6/김지운",
     "창조/6/김창민",
     "창조/6/김호성",
     "창조/6/서은수",
-    "창조/6/오세열",
     "창조/6/윤상준",
     "창조/6/이명아",
     "창조/6/이해성",
@@ -218,7 +200,7 @@ def report_times(cycle_id):
     if cycle_id.startswith("WED_THU_"):
         return ("12시", "19시반", "21시반")
     if cycle_id.startswith("SUN_MON_"):
-        return ("8시", "12시", "19시반")
+        return ("8시", "12시", "15시", "19시반")
     raise ValueError("알 수 없는 보고 회차입니다.")
 
 
@@ -250,8 +232,49 @@ def validate_report_line(raw, cycle_id):
     errors = []
     if any(p != p.strip() for p in parts):
         errors.append("/ 앞뒤 공백을 지워 주세요.")
-    if any(p == "" for p in parts):
-        errors.append("/가 불필요하게 들어가 있습니다. // 또는 맨 앞·맨 끝의 /를 지워 주세요.")
+    expected_count = 5 if "구두전달" in line or len(parts) == 5 else 7
+    if len(parts) == expected_count:
+        missing_indices = [i for i, part in enumerate(parts) if not part.strip()]
+        if missing_indices:
+            video = len(parts) == 7
+            for index in missing_indices:
+                if index == (1 if video else 0):
+                    errors.append("창조를 입력해 주세요.")
+                elif video and index == 5:
+                    errors.append("영상을 입력해 주세요.")
+                elif not video and index == 3:
+                    errors.append("구두전달을 입력해 주세요.")
+                elif index == (2 if video else 1):
+                    name = parts[3 if video else 2].strip()
+                    teams = {m.split("/")[1] for m in MEMBERS if m.split("/")[2] == name}
+                    if len(teams) == 1:
+                        errors.append(f"구역에 {next(iter(teams))}을 입력해 주세요.")
+                    else:
+                        errors.append("명단에 등록된 구역 번호를 입력해 주세요.")
+                elif index == (3 if video else 2):
+                    errors.append("명단에 등록된 이름을 넘버링까지 입력해 주세요.")
+                elif video and index == 0:
+                    if parts[4].strip() in {"대체", "기도", "내복"}:
+                        errors.append("그외를 입력해 주세요.")
+                    else:
+                        errors.append("보고 시간을 입력해 주세요: " + "·".join(report_times(cycle_id)) + "·그외")
+                elif video and index == 4:
+                    if parts[0].strip() in report_times(cycle_id):
+                        errors.append("정시를 입력해 주세요.")
+                    elif parts[0].strip() == "그외" and parts[6].strip() == "줌":
+                        errors.append("대체를 입력해 주세요.")
+                    else:
+                        errors.append("대체·기도·내복 중 해당하는 내용을 입력해 주세요.")
+                elif video and index == 6:
+                    if parts[0].strip() in report_times(cycle_id) or parts[4].strip() in {"기도", "내복"}:
+                        errors.append("대면을 입력해 주세요.")
+                    else:
+                        errors.append("줌 또는 대면을 입력해 주세요.")
+                else:
+                    errors.append("연락두절·친분만남·말씀전달 중 해당하는 내용을 입력해 주세요.")
+            return None, label, list(dict.fromkeys(errors))
+    elif any(part == "" for part in parts):
+        errors.append("/가 불필요하게 들어가 있습니다. // 또는 맨 앞·맨 끝의 /를 확인해 주세요.")
     # 빠진 / 위치를 알 수 있으면 위치까지 알려 줍니다.
     # 잘못 쓴 문구를 자동 수정해서 완료 처리하지는 않습니다.
     if "구두전달" in line and len(parts) != 5:
@@ -266,7 +289,7 @@ def validate_report_line(raw, cycle_id):
         return None, label, list(dict.fromkeys(errors))
 
     if len(parts) not in (5, 7):
-        missing_time_slash = re.match(r"(8시|12시|19시반|21시반|그외)창조/", line)
+        missing_time_slash = re.match(r"(8시|12시|15시|19시반|21시반|그외)창조/", line)
         if missing_time_slash:
             errors.append(f"{missing_time_slash.group(1)} 뒤에 /가 없습니다.")
         elif len(parts) == 6 and parts[0] == "창조":
@@ -358,6 +381,18 @@ def suggest_report(raw, cycle_id):
     """확실히 고칠 수 있는 경우만 전체 수정안을 안내합니다. 저장에는 사용하지 않습니다."""
     line = raw.strip()
     parts = [part.strip() for part in line.split("/")]
+    expected_count = 5 if "구두전달" in line or len(parts) == 5 else 7
+    if len(parts) == expected_count and any(not part for part in parts):
+        return None
+    # 구분과 영상 항목이 붙은 경우: 기도인증 → 기도/영상
+    if len(parts) == 6:
+        time, org, team, name, combined, method = parts
+        match = re.fullmatch(r"(정시|대체|기도|내복)(영상|인증)", combined)
+        if match:
+            kind = match.group(1)
+            candidate = f"{time}/{org}/{team}/{name}/{kind}/영상/{method}"
+            if validate_report_line(candidate, cycle_id)[0]:
+                return candidate
     if len(parts) == 7:
         time, org, team, name, kind, media, method = parts
         member = f"{org}/{team}/{name}"
@@ -402,17 +437,33 @@ def format_invalid_reports(invalid, cycle_id):
     for number, label, raw, reasons in invalid:
         lines.append(raw)
         corrected = suggest_report(raw, cycle_id)
+        # 사용자가 지정한 기도인증 오류 안내 문구
+        if "/기도인증/" in raw and corrected:
+            lines.append("-> /를 넣어주세요. 인증이 아닌 기도입니다")
+            lines.append("")
+            continue
         if corrected:
-            lines.append(f"->{corrected}")
+            original_letters = re.sub(r"\s+", "", raw).replace("/", "")
+            corrected_letters = corrected.replace("/", "")
+            missing_slashes = raw.count("/") < corrected.count("/")
+            if missing_slashes and original_letters == corrected_letters:
+                lines.append("- /를 넣어주세요.")
+            else:
+                lines.append(f"->{corrected}")
+                if missing_slashes:
+                    lines.append("- /를 넣어주세요.")
         else:
-            # 보고 시간·이름·방식을 확정할 수 없으면 임의로 정하지 않습니다.
+            displayed = []
             for reason in reasons:
-                if "넘버링 " in reason:
-                    lines.append(f"- {reason}")
-                elif "하세요" in reason or "주세요" in reason:
-                    lines.append(f"- {reason}")
-                else:
-                    lines.append(f"- {reason} 확인 후 수정해 주세요.")
+                if "뒤에 /가 없습니다" in reason or "앞에 /가 없습니다" in reason:
+                    reason = "/를 넣어주세요."
+                elif reason.startswith("/가 없거나 보고 내용이 빠져 있습니다"):
+                    reason = "/와 빠진 내용을 확인해 주세요."
+                elif "넘버링 " not in reason and "하세요" not in reason and "주세요" not in reason:
+                    reason += " 수정해 주세요."
+                if reason not in displayed:
+                    displayed.append(reason)
+            lines.extend(f"- {reason}" for reason in displayed)
         lines.append("")
     return "\n".join(lines).rstrip()
 
@@ -436,17 +487,29 @@ def parse_report_text(text, cycle_id):
     return valid, invalid
 
 
+async def send_chunk(message, text):
+    for attempt in range(3):
+        try:
+            return await message.reply_text(text)
+        except BadRequest:
+            raise
+        except NetworkError:
+            if attempt == 2:
+                raise
+            await asyncio.sleep(1 + attempt)
+
+
 async def reply_in_chunks(message, text):
     # 텔레그램 길이 제한을 넘지 않도록 긴 오류·명단을 분할
     remaining = text
     while remaining:
         if len(remaining) <= 1800:
-            await message.reply_text(remaining)
+            await send_chunk(message, remaining)
             break
         cut = remaining.rfind("\n", 0, 1800)
         if cut < 1:
             cut = 1800
-        await message.reply_text(remaining[:cut])
+        await send_chunk(message, remaining[:cut])
         remaining = remaining[cut:].lstrip("\n")
 
 
@@ -487,16 +550,22 @@ def supabase_request(method, table_and_query, body=None, prefer=None):
         headers["Prefer"] = prefer
     data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
     request = urllib.request.Request(url=url, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(request, timeout=20) as response:
-            raw = response.read()
-            return json.loads(raw.decode("utf-8")) if raw else None
-    except urllib.error.HTTPError as exc:
-        logger.error("Supabase HTTP 오류 %s: %s", exc.code, exc.read().decode("utf-8", errors="replace"))
-        raise
-    except Exception:
-        logger.exception("Supabase 요청 오류")
-        raise
+    # 조회와 중복 방지된 보고 저장만 재시도합니다.
+    retries = method == "GET" or (method == "POST" and "ignore-duplicates" in (prefer or ""))
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(request, timeout=8) as response:
+                raw = response.read()
+                return json.loads(raw.decode("utf-8")) if raw else None
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            logger.warning("Supabase HTTP %s", exc.code)
+            if not retries or attempt == 2 or exc.code not in (408, 429, 500, 502, 503, 504):
+                raise
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            if not retries or attempt == 2:
+                raise
+        clock.sleep(1 + attempt)
 
 
 def load_reported(cycle_id):
@@ -548,7 +617,7 @@ async def send_not_active_message(message):
 
 
 def make_format_message(cycle_id):
-    times = ("12시", "19시반", "21시반") if cycle_id.startswith("WED_THU_") else ("8시", "12시", "19시반")
+    times = report_times(cycle_id)
     lines = ["📌 현재 회차 허용 양식", "", "그외/창조/3/이름/대체/영상/줌", "그외/창조/3/이름/대체/영상/대면", "그외/창조/3/이름/기도/영상/대면", "그외/창조/3/이름/내복/영상/대면"]
     lines.extend(f"{time}/창조/3/이름/정시/영상/대면" for time in times)
     lines.extend(["창조/3/이름/구두전달/연락두절", "창조/3/이름/구두전달/친분만남", "창조/3/이름/구두전달/말씀전달", "", "구역·이름은 등록 명단대로 작성하세요. 이름 뒤 숫자도 포함해야 합니다.", "한 줄에 한 사람씩 작성하고 / 앞뒤 공백은 넣지 마세요."])
@@ -624,8 +693,14 @@ async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await message.reply_text("♻️ 현재 회차 기록을 모두 초기화했습니다.\n전체 명단에서 새로 집계합니다.")
 
 
+async def ping(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_message:
+        await update.effective_message.reply_text("✅ 봇 응답 정상" if is_allowed(update) else "⚠️ 보고 권한이 없습니다.")
+
+
 async def check(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_allowed(update):
+        logger.info("보고 권한 없음")
         return
     message = update.effective_message
     if message is None:
@@ -635,8 +710,10 @@ async def check(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await send_not_active_message(message)
         return
 
-    valid_reported, invalid = parse_report_text(message.text or "", cycle_id)
-    if invalid:
+    text = re.sub(r"^/report(?:@\w+)?(?:\s+|$)", "", message.text or "", count=1)
+    valid_reported, invalid = parse_report_text(text, cycle_id)
+    logger.info("보고 수신 정상 %d건 오류 %d건", len(valid_reported), len(invalid))
+    if invalid and not valid_reported:
         await reply_in_chunks(message, format_invalid_reports(invalid, cycle_id))
 
     if not valid_reported:
@@ -651,22 +728,27 @@ async def check(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     try:
         accumulated = await asyncio.to_thread(load_reported, cycle_id)
-    except Exception:
-        await message.reply_text("⚠️ 기존 보고 기록을 불러오는 중 오류가 발생했습니다.")
-        return
-    already = valid_reported & accumulated
-    newly_added = valid_reported - accumulated
-    if newly_added:
-        try:
+        already = valid_reported & accumulated
+        newly_added = valid_reported - accumulated
+        updated = accumulated
+        if newly_added:
             await asyncio.to_thread(add_reported_members, cycle_id, newly_added)
-        except Exception:
-            await message.reply_text("⚠️ 보고 기록 저장 중 오류가 발생했습니다.")
-            return
-    try:
-        updated = await asyncio.to_thread(load_reported, cycle_id)
+            updated = await asyncio.to_thread(load_reported, cycle_id)
     except Exception:
-        await message.reply_text("⚠️ 저장된 보고 기록을 다시 확인하는 중 오류가 발생했습니다.")
+        logger.exception("보고 저장 또는 조회 실패")
+        await message.reply_text("⚠️ 보고는 받았지만 저장 여부를 확인하지 못했습니다. /status로 확인해 주세요.")
+        if invalid:
+            await reply_in_chunks(message, format_invalid_reports(invalid, cycle_id))
         return
+    if invalid:
+        await reply_in_chunks(message, format_invalid_reports(invalid, cycle_id))
+    unconfirmed = valid_reported - updated
+    if unconfirmed:
+        await reply_in_chunks(message, "⚠️ 저장 확인이 안 된 사람\n" + "\n".join(sorted(unconfirmed, key=member_sort_key)))
+    already &= updated
+    newly_added &= updated
+    if newly_added and not already:
+        await send_chunk(message, f"✅ {len(newly_added)}명 보고 완료 · 미보고 {len(MEMBERS - updated)}명")
     if already:
         notice = "ℹ️ 이미 보고 완료된 사람\n\n" + "\n".join(sorted(already, key=member_sort_key))
         if newly_added:
@@ -736,6 +818,11 @@ async def remove_report(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
     if context.error:
+        if isinstance(update, Update) and update.effective_message and is_allowed(update):
+            try:
+                await update.effective_message.reply_text("⚠️ 처리 중 오류가 발생했습니다. /status로 결과를 확인해 주세요.")
+            except Exception:
+                logger.warning("오류 안내 전송 실패")
         logger.error("텔레그램 업데이트 처리 중 오류 발생", exc_info=(type(context.error), context.error, context.error.__traceback__))
 
 
@@ -751,24 +838,76 @@ def validate_environment():
         raise RuntimeError("SUPABASE_KEY에는 sb_secret_ 키 또는 service_role 키를 입력해야 합니다.")
 
 
+UPDATES = ["message", "edited_message"]
+WEBHOOK_PATH = "telegram"
+
+
+def webhook_address():
+    base = WEBHOOK_URL.rstrip("/")
+    return base if base.endswith("/telegram") else base + "/telegram"
+
+
+async def inspect_webhook(bot):
+    info = await bot.get_webhook_info()
+    if not info.url:
+        logger.warning("웹훅 등록 누락, 재등록 시도")
+        await bot.set_webhook(url=webhook_address(), allowed_updates=UPDATES,
+                              drop_pending_updates=False)
+        logger.info("웹훅 재등록 완료")
+    elif info.url != webhook_address():
+        logger.error("다른 웹훅 주소가 등록됨. 중복 실행 및 WEBHOOK_URL 확인 필요")
+    elif not info.pending_update_count:
+        logger.info("웹훅 등록 정상, 전달 대기 0건")
+    elif info.pending_update_count:
+        logger.warning("텔레그램 전달 대기 %d건, 최근 오류 시각 %s",
+                       info.pending_update_count, info.last_error_date)
+
+
+async def monitor(app):
+    await asyncio.sleep(10)
+    while True:
+        if app.running:
+            try:
+                await asyncio.wait_for(inspect_webhook(app.bot), timeout=25)
+            except Exception as exc:
+                logger.warning("웹훅 확인 실패 (%s), 다음 주기에 재시도", type(exc).__name__)
+        await asyncio.sleep(60)
+
+
+async def start_monitor(app):
+    logger.info("텔레그램 연결 성공, 보고 수신 준비 중")
+    app.bot_data["monitor_task"] = asyncio.create_task(monitor(app))
+
+
+async def stop_monitor(app):
+    task = app.bot_data.pop("monitor_task", None)
+    if task:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 def main():
     validate_environment()
-    webhook_path = "telegram"
-    full_webhook_url = f"{WEBHOOK_URL.rstrip('/')}/{webhook_path}"
-    app = ApplicationBuilder().token(TOKEN).build()
+    webhook_path = WEBHOOK_PATH
+    full_webhook_url = webhook_address()
+    app = (ApplicationBuilder().token(TOKEN)
+           .connect_timeout(10).read_timeout(15)
+           .post_init(start_monitor).post_shutdown(stop_monitor).build())
+    app.add_handler(CommandHandler("ping", ping))
+    app.add_handler(CommandHandler("report", check))
     app.add_handler(CommandHandler("myid", myid))
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("status", status))
-    app.add_handler(CommandHandler("reset", reset))
-    app.add_handler(CommandHandler("remove", remove_report))
+    app.add_handler(CommandHandler("reset", reset, filters=filters.UpdateType.MESSAGE))
+    app.add_handler(CommandHandler("remove", remove_report, filters=filters.UpdateType.MESSAGE))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, check))
     app.add_error_handler(error_handler)
     logger.info("미보고 확인봇 웹훅 실행 시작")
     app.run_webhook(
         listen="0.0.0.0", port=PORT, url_path=webhook_path,
         webhook_url=full_webhook_url, cert=None, key=None,
-        drop_pending_updates=False, allowed_updates=["message"],
-        close_loop=True, stop_signals=None,
+        drop_pending_updates=False, allowed_updates=UPDATES, bootstrap_retries=3,
+        close_loop=True,
     )
 
 
