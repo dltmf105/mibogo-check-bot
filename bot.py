@@ -17,7 +17,18 @@ logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s
 logger = logging.getLogger(__name__)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 TOKEN = os.getenv("BOT_TOKEN", "").strip()
-WEBHOOK_URL = os.getenv("WEBHOOK_URL", "").strip()
+def resolve_service_url():
+    # Render가 자동으로 제공하는 서비스 주소 우선, 외부 환경에서는 기존 설정 사용
+    url = os.getenv("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
+    hostname = os.getenv("RENDER_EXTERNAL_HOSTNAME", "").strip()
+    if url:
+        return url
+    if hostname:
+        return "https://" + hostname
+    return os.getenv("WEBHOOK_URL", "").strip().rstrip("/")
+
+
+WEBHOOK_URL = resolve_service_url()
 PORT = int(os.getenv("PORT", "10000"))
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_KEY", "").strip()
@@ -30,7 +41,8 @@ KST = ZoneInfo("Asia/Seoul")
 # 비워 두면 모든 사용자가 /reset을 포함한 기능을 사용할 수 있습니다.
 # =========================================================
 ALLOWED_USER_IDS = {
-    # 498546317,
+    # 123456789,
+    # 987654321,
 }
 
 
@@ -116,6 +128,7 @@ MEMBERS = {
     "창조/3/정가은",
     "창조/3/조서희",
     "창조/3/조원진",
+    "창조/3/최지나",
     "창조/3/하세린",
     "창조/3/한수연2",
     "창조/3/지정우",
@@ -844,7 +857,7 @@ async def inspect_webhook(bot):
     info = await bot.get_webhook_info()
     if not info.url:
         logger.warning("웹훅 등록 누락, 재등록 시도")
-        await bot.set_webhook(url=webhook_address(), allowed_updates=UPDATES,
+        await bot.set_webhook(url=webhook_address(), secret_token=SECRET, allowed_updates=UPDATES,
                               drop_pending_updates=False)
         logger.info("웹훅 재등록 완료")
     elif info.url != webhook_address():
@@ -867,25 +880,113 @@ async def monitor(app):
         await asyncio.sleep(60)
 
 
-async def start_monitor(app):
-    logger.info("텔레그램 연결 성공, 보고 수신 준비 중")
-    app.bot_data["monitor_task"] = asyncio.create_task(monitor(app))
+import hashlib
+import hmac
+import signal
+import tornado.web
+
+# 배포 인스턴스가 바뀌어도 같은 값을 사용한다.
+SECRET = hmac.new(TOKEN.encode(), b"report-bot/webhook/v1", hashlib.sha256).hexdigest()
 
 
-async def stop_monitor(app):
-    task = app.bot_data.pop("monitor_task", None)
-    if task:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+class Health(tornado.web.RequestHandler):
+    def get(self):
+        self.set_header("Cache-Control", "no-store")
+        if not self.settings["bot_app"].running:
+            self.set_status(503)
+            self.finish("starting")
+            return
+        self.finish("ok")
+
+    head = get
+
+
+class Receiver(tornado.web.RequestHandler):
+    async def post(self):
+        provided = self.request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+        if not hmac.compare_digest(provided.encode(), SECRET.encode()):
+            raise tornado.web.HTTPError(403)
+        app = self.settings["bot_app"]
+        if not app.running:
+            raise tornado.web.HTTPError(503)
+        try:
+            update = Update.de_json(json.loads(self.request.body), app.bot)
+            if update is None:
+                raise ValueError
+        except (ValueError, TypeError, KeyError, AttributeError):
+            raise tornado.web.HTTPError(400)
+        await app.update_queue.put(update)
+        self.set_status(200)
+
+
+def web_app(app):
+    return tornado.web.Application([(r"/health/?", Health), (r"/telegram/?", Receiver)], bot_app=app)
+
+
+def check_public_address():
+    url = webhook_address().removesuffix("/telegram") + "/health"
+    with urllib.request.urlopen(url, timeout=15) as response:
+        return response.status == 200 and response.read(16) == b"ok"
+
+
+async def keep_awake():
+    await asyncio.sleep(20)
+    while True:
+        try:
+            if await asyncio.to_thread(check_public_address):
+                logger.info("공개 주소 /health 응답 정상")
+                await asyncio.sleep(300)
+                continue
+            logger.warning("공개 주소 /health 응답 확인 필요")
+        except Exception as exc:
+            logger.warning("공개 주소 점검 실패 (%s)", type(exc).__name__)
+        await asyncio.sleep(60)
+
+
+async def serve(app):
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop.set)
+        except NotImplementedError:
+            pass
+    server = web_app(app).listen(PORT, address="0.0.0.0")
+    tasks = []
+    try:
+        async with app:
+            await app.start()
+            try:
+                for attempt in range(4):
+                    try:
+                        await app.bot.set_webhook(url=webhook_address(), secret_token=SECRET,
+                                                  allowed_updates=UPDATES, drop_pending_updates=False)
+                        break
+                    except NetworkError:
+                        if attempt == 3:
+                            raise
+                        await asyncio.sleep(2 ** attempt)
+                logger.info("웹훅 수신 시작, 공개 주소 점검 주기 5분")
+                tasks = [asyncio.create_task(monitor(app)), asyncio.create_task(keep_awake())]
+                await stop.wait()
+            finally:
+                server.stop()
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                await server.close_all_connections()
+                await app.stop()
+    finally:
+        server.stop()
 
 
 def main():
     validate_environment()
-    webhook_path = WEBHOOK_PATH
-    full_webhook_url = webhook_address()
+    if not WEBHOOK_URL.startswith("https://"):
+        raise RuntimeError("Render Web Service 주소가 HTTPS인지 확인하세요.")
     app = (ApplicationBuilder().token(TOKEN)
            .connect_timeout(10).read_timeout(15)
-           .post_init(start_monitor).post_shutdown(stop_monitor).build())
+           .updater(None).build())
     app.add_handler(CommandHandler("ping", ping))
     app.add_handler(CommandHandler("report", check))
     app.add_handler(CommandHandler("myid", myid))
@@ -896,12 +997,7 @@ def main():
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, check))
     app.add_error_handler(error_handler)
     logger.info("미보고 확인봇 웹훅 실행 시작")
-    app.run_webhook(
-        listen="0.0.0.0", port=PORT, url_path=webhook_path,
-        webhook_url=full_webhook_url, cert=None, key=None,
-        drop_pending_updates=False, allowed_updates=UPDATES, bootstrap_retries=3,
-        close_loop=True,
-    )
+    asyncio.run(serve(app))
 
 
 if __name__ == "__main__":
