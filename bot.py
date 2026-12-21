@@ -266,7 +266,7 @@ def validate_report_line(raw, cycle_id):
                 elif video and index == 4:
                     if parts[0].strip() in report_times(cycle_id):
                         errors.append("정시를 입력해 주세요.")
-                    elif parts[0].strip() == "그외" and parts[6].strip() == "줌":
+                    elif parts[0].strip() == "그외" and parts[6].strip() in {"줌", "인시센"}:
                         errors.append("대체를 입력해 주세요.")
                     else:
                         errors.append("대체·기도·내복 중 해당하는 내용을 입력해 주세요.")
@@ -274,7 +274,7 @@ def validate_report_line(raw, cycle_id):
                     if parts[0].strip() in report_times(cycle_id) or parts[4].strip() in {"기도", "내복"}:
                         errors.append("대면을 입력해 주세요.")
                     else:
-                        errors.append("줌 또는 대면을 입력해 주세요.")
+                        errors.append("줌, 대면 또는 인시센을 입력해 주세요.")
                 else:
                     errors.append("연락두절·친분만남·말씀전달 중 해당하는 내용을 입력해 주세요.")
             return None, label, list(dict.fromkeys(errors))
@@ -299,8 +299,8 @@ def validate_report_line(raw, cycle_id):
             errors.append(f"{missing_time_slash.group(1)} 뒤에 /가 없습니다.")
         elif len(parts) == 6 and parts[0] == "창조":
             errors.append("보고 시간이 없습니다. 시간/창조/구역/이름/구분/영상/방식으로 적어 주세요.")
-        elif re.search(r"영상(?:줌|대면)", line):
-            errors.append("영상 뒤에 /가 없습니다. 영상/줌 또는 영상/대면으로 적어 주세요.")
+        elif re.search(r"영상(?:줌|대면|인시센)", line):
+            errors.append("영상 뒤에 /가 없습니다. 영상/줌, 영상/대면 또는 영상/인시센으로 적어 주세요.")
         elif re.search(r"(?:정시|대체|기도|내복)영상", line):
             errors.append("보고 구분 뒤에 /가 없습니다. 정시/영상·대체/영상·기도/영상·내복/영상으로 적어 주세요.")
         elif len(parts) < 7 and not any(part == "" for part in parts):
@@ -359,8 +359,8 @@ def validate_report_line(raw, cycle_id):
             if kind in {"기도", "내복"}:
                 if method != "대면":
                     errors.append(f"{kind} 보고는 {method or '빈칸'}이 아닌 대면으로 하세요.")
-            elif method not in {"줌", "대면"}:
-                errors.append("대체 보고는 줌 또는 대면으로 하세요.")
+            elif method not in {"줌", "대면", "인시센"}:
+                errors.append("대체 보고는 줌, 대면 또는 인시센으로 하세요.")
         elif time in allowed:
             if kind != "정시":
                 errors.append(f"{time} 보고는 {kind or '빈칸'}이 아닌 정시로 하세요.")
@@ -369,8 +369,8 @@ def validate_report_line(raw, cycle_id):
         else:
             if kind not in {"정시", "대체", "기도", "내복"}:
                 errors.append("영상 보고 구분은 정시·대체·기도·내복 중 하나로 하세요.")
-            if method not in {"줌", "대면"}:
-                errors.append("영상 보고의 마지막 항목은 '줌' 또는 '대면'이어야 합니다.")
+            if method not in {"줌", "대면", "인시센"}:
+                errors.append("대체 보고는 줌, 대면 또는 인시센으로 하세요.")
         if media != "영상":
             errors.append(f"{media or '빈칸'}이 아닌 영상으로 하세요.")
     else:
@@ -405,7 +405,7 @@ def suggest_report(raw, cycle_id):
             if time == "그외" and kind in {"대체", "기도", "내복"}:
                 if kind in {"기도", "내복"}:
                     method = "대면"
-                elif method not in {"줌", "대면"}:
+                elif method not in {"줌", "대면", "인시센"}:
                     return None
                 candidate = f"{time}/{member}/{kind}/영상/{method}"
             elif time in report_times(cycle_id):
@@ -428,7 +428,7 @@ def suggest_report(raw, cycle_id):
         if member.replace("/", "") not in compact:
             continue
         candidates = [f"{time}/{member}/정시/영상/대면" for time in report_times(cycle_id)]
-        candidates += [f"그외/{member}/대체/영상/{method}" for method in ("줌", "대면")]
+        candidates += [f"그외/{member}/대체/영상/{method}" for method in ("줌", "대면", "인시센")]
         candidates += [f"그외/{member}/{kind}/영상/대면" for kind in ("기도", "내복")]
         candidates += [f"{member}/구두전달/{status}" for status in ORAL_STATUSES]
         for candidate in candidates:
@@ -623,7 +623,7 @@ async def send_not_active_message(message):
 
 def make_format_message(cycle_id):
     times = report_times(cycle_id)
-    lines = ["📌 현재 회차 허용 양식", "", "그외/창조/3/이름/대체/영상/줌", "그외/창조/3/이름/대체/영상/대면", "그외/창조/3/이름/기도/영상/대면", "그외/창조/3/이름/내복/영상/대면"]
+    lines = ["📌 현재 회차 허용 양식", "", "그외/창조/3/이름/대체/영상/줌", "그외/창조/3/이름/대체/영상/인시센", "그외/창조/3/이름/대체/영상/대면", "그외/창조/3/이름/기도/영상/대면", "그외/창조/3/이름/내복/영상/대면"]
     lines.extend(f"{time}/창조/3/이름/정시/영상/대면" for time in times)
     lines.extend(["창조/3/이름/구두전달/연락두절", "창조/3/이름/구두전달/친분만남", "창조/3/이름/구두전달/말씀전달", "", "구역·이름은 등록 명단대로 작성하세요. 이름 뒤 숫자도 포함해야 합니다.", "한 줄에 한 사람씩 작성하고 / 앞뒤 공백은 넣지 마세요."])
     return "\n".join(lines)
