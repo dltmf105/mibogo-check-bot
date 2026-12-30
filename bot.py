@@ -686,6 +686,7 @@ async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await send_not_active_message(message)
         return
     try:
+        await asyncio.to_thread(delete_current_cycle, pending_id(cycle_id))
         await asyncio.to_thread(delete_current_cycle, cycle_id)
     except Exception:
         await message.reply_text("⚠️ 보고 기록 초기화 중 오류가 발생했습니다.")
@@ -707,58 +708,141 @@ async def publish(bot, text):
         text = text[n:].lstrip("\n")
 
 
-async def check(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not is_allowed(update):
-        logger.info("보고 권한 없음")
-        return
-    message = update.effective_message
-    if message is None:
-        return
-    cycle_id = get_current_cycle_id()
-    if cycle_id is None:
-        await send_not_active_message(message)
-        return
+# 개인 채팅에 스티커를 보내면 Render에 넣을 값만 안내한다.
+STICKER = os.getenv("REPORT_STICKER_ID", "").strip()
 
+
+def in_target(update):
+    m = update.message
+    return bool(m and m.chat.type in ("group", "supergroup")
+                and str(m.chat.id) == TARGET and m.from_user
+                and not m.from_user.is_bot and not m.sender_chat)
+
+
+# 별도 회차 키에만 안내 대기 항목을 보관한다. 정상 집계에는 포함되지 않는다.
+def pending_id(cycle):
+    return "notice_" + cycle
+
+
+def queue_notices(cycle, items):
+    rows = [{"cycle_id": pending_id(cycle), "member": item} for item in sorted(items)]
+    if rows:
+        supabase_request("POST", "reported_members?on_conflict=cycle_id%2Cmember",
+                         body=rows, prefer="resolution=ignore-duplicates,return=minimal")
+
+
+def read_notices(cycle):
+    q = urllib.parse.urlencode({"select":"member", "cycle_id":"eq." + pending_id(cycle)})
+    return {row["member"] for row in supabase_request("GET", "reported_members?" + q)}
+
+
+def unresolved(raw, saved, cycle):
+    _, errors = parse_report_text(raw, cycle)
+    if not errors:
+        return []
+    label = errors[0][1]
+    matches = {m for m in MEMBERS if m == label or m.split("/")[-1] == label}
+    if len(matches) == 1 and matches <= saved:
+        return []
+    return errors
+
+
+async def announce(bot, cycle):
+    saved = await asyncio.to_thread(load_reported, cycle)
+    await publish(bot, make_missing_message(calculate_missing(saved)))
+    pending = await asyncio.to_thread(read_notices, cycle)
+    errors = []
+    duplicate = set()
+    for item in sorted(pending):
+        if item.startswith("E|"):
+            errors.extend(unresolved(item[2:], saved, cycle))
+        elif item.startswith("D|") and item[2:] in saved:
+            duplicate.add(item[2:])
+    if errors:
+        await publish(bot, format_invalid_reports(errors, cycle))
+    if duplicate:
+        await publish(bot, "ℹ️ 이미 보고 완료된 사람\n\n" + "\n".join(sorted(duplicate, key=member_sort_key)))
+    if pending:
+        await asyncio.to_thread(delete_current_cycle, pending_id(cycle))
+
+
+async def sticker(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    m = update.message
+    if not m or not m.sticker or not m.from_user or str(m.from_user.id) != OWNER:
+        return
+    key = m.sticker.file_unique_id
+    if is_allowed(update):
+        privacy = (await context.bot.get_me()).can_read_all_group_messages
+        await m.reply_text("REPORT_STICKER_ID\n" + key + "\n" +
+                           ("현재 등록된 스티커입니다." if key == STICKER else "Render에 위 ID를 등록해 주세요.") +
+                           ("\n그룹 개인정보 보호 모드 꺼짐" if privacy else "\n그룹 개인정보 보호 모드 켜짐 (관리자 봇은 수신 가능)"))
+        return
+    if (not in_target(update) or not STICKER or key != STICKER
+            or getattr(m, "forward_origin", None) or getattr(m, "forward_date", None)):
+        return
+    cycle = get_current_cycle_id()
+    if not cycle:
+        return
+    try:
+        await announce(context.bot, cycle)
+    except Exception:
+        logger.exception("명단 처리 실패")
+        await context.bot.send_message(chat_id=int(OWNER), text="⚠️ 미보고 조회 또는 취합방 전송 실패. 저장소와 전송 권한을 확인하세요.")
+
+
+async def check(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    private = is_allowed(update)
+    if not private and not in_target(update):
+        return
+    message = update.message
+    cycle_id = get_current_cycle_id()
+    if not cycle_id:
+        if private:
+            await send_not_active_message(message)
+        return
     text = re.sub(r"^/report(?:@\w+)?(?:\s+|$)", "", message.text or "", count=1)
-    valid_reported, invalid = parse_report_text(text, cycle_id)
-    logger.info("보고 수신 정상 %d건 오류 %d건", len(valid_reported), len(invalid))
-    if not valid_reported and not invalid:
+    names = {m.split("/")[-1] for m in MEMBERS}
+    def candidate(line):
+        if "://" in line:
+            return False
+        return ((line.count("/") >= 3 and any(n in line for n in names)) or
+                ("창조" in line and ("/" in line or any(n in line for n in names))))
+    if "[미보고명단]" in text or "⚠️ 양식 틀린 사람" in text or "ℹ️ 이미 보고 완료된 사람" in text:
         return
-    if not re.fullmatch(r"-[1-9][0-9]*", TARGET):
-        await message.reply_text("취합방 설정 전입니다. REPORT_CHAT_ID 등록 후 다시 보내세요.")
+    text = "\n".join(line for line in text.splitlines() if candidate(line))
+    if not text:
         return
-    # 사적인 대화나 링크가 양식 오류로 단체방에 게시되는 것을 방지
-    if any("://" in raw or ("창조" not in raw and raw.count("/") < 3)
-           for _, _, raw, _ in invalid):
-        await message.reply_text("보고 외 내용이 섞여 있어 저장·전송하지 않았어요. 보고 줄만 보내 주세요.")
-        return
+    valid, invalid = parse_report_text(text, cycle_id)
     try:
-        accumulated = await asyncio.to_thread(load_reported, cycle_id)
-        already = valid_reported & accumulated
-        newly_added = valid_reported - accumulated
-        updated = accumulated
-        if newly_added:
-            await asyncio.to_thread(add_reported_members, cycle_id, newly_added)
-            updated = await asyncio.to_thread(load_reported, cycle_id)
+        already = set()
+        if valid:
+            saved = await asyncio.to_thread(load_reported, cycle_id)
+            already = saved & valid
+            if valid - saved:
+                await asyncio.to_thread(add_reported_members, cycle_id, valid - saved)
+                if valid - await asyncio.to_thread(load_reported, cycle_id):
+                    raise RuntimeError("저장 확인 실패")
+        seen = set()
+        for line in text.splitlines():
+            single, _ = parse_report_text(line, cycle_id)
+            already |= single & seen
+            seen |= single
+        if not private:
+            items = {"D|" + m for m in already}
+            items.update("E|" + raw for _, _, raw, _ in invalid)
+            if items:
+                await asyncio.to_thread(queue_notices, cycle_id, items)
+            return
+        notices = []
+        if invalid:
+            notices.append(format_invalid_reports(invalid, cycle_id))
+        if already:
+            notices.append("ℹ️ 이미 보고 완료된 사람\n\n" + "\n".join(sorted(already, key=member_sort_key)))
+        for notice in notices:
+            await reply_in_chunks(message, notice)
     except Exception:
-        logger.exception("보고 저장 또는 조회 실패")
-        await message.reply_text("⚠️ 보고 저장 여부를 확인하지 못해 취합방에 전송하지 않았습니다.")
-        return
-    if valid_reported - updated:
-        await message.reply_text("⚠️ 일부 보고 저장을 확인하지 못해 전송을 중단했습니다.")
-        return
-    parts = []
-    if invalid:
-        parts.append(format_invalid_reports(invalid, cycle_id))
-    if already:
-        parts.append("ℹ️ 이미 보고 완료된 사람\n\n" + "\n".join(sorted(already, key=member_sort_key)))
-    parts.append(make_missing_message(calculate_missing(updated)))
-    try:
-        for part in parts:
-            await publish(context.bot, part)
-    except Exception:
-        logger.exception("취합방 전송 실패")
-        await message.reply_text("⚠️ 집계 후 전송 오류입니다. 일부만 올라갔을 수 있으니 취합방과 전송 권한을 확인하세요.")
+        logger.exception("보고 처리 실패")
+        await context.bot.send_message(chat_id=int(OWNER), text="⚠️ 보고 저장 또는 안내 실패. 해당 보고를 확인해 주세요.")
 
 
 def delete_reported_member(cycle_id, member):
@@ -986,11 +1070,12 @@ def main():
     app.add_handler(CommandHandler("report", check))
     app.add_handler(CommandHandler("myid", myid))
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.Sticker.ALL, sticker))
     app.add_handler(CommandHandler("target", target_info))
     app.add_handler(ChatMemberHandler(joined, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(CommandHandler("reset", reset, filters=filters.UpdateType.MESSAGE))
     app.add_handler(CommandHandler("remove", remove_report, filters=filters.UpdateType.MESSAGE))
-    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.ChatType.PRIVATE & filters.TEXT & ~filters.COMMAND, check))
+    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.TEXT & ~filters.COMMAND, check))
     app.add_error_handler(error_handler)
     logger.info("미보고 확인봇 웹훅 실행 시작")
     asyncio.run(serve(app))
