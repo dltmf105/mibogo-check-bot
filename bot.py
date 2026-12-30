@@ -11,7 +11,7 @@ import urllib.request
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from telegram import Update
-from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, ContextTypes, filters
+from telegram.ext import ChatMemberHandler, ApplicationBuilder, CommandHandler, MessageHandler, ContextTypes, filters
 
 logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -34,20 +34,36 @@ SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_KEY", "").strip()
 KST = ZoneInfo("Asia/Seoul")
 
-# =========================================================
-# ★ 텔레그램 숫자 사용자 ID는 바로 여기에 입력하세요 ★
-# 예시 숫자 대신 본인의 실제 숫자 ID를 적으세요.
-# 여러 명이면 각 줄에 숫자를 적고 쉼표로 구분하세요.
-# 비워 두면 모든 사용자가 /reset을 포함한 기능을 사용할 수 있습니다.
-# =========================================================
-ALLOWED_USER_IDS = {
-    # 498546317,
-}
+# Render 환경변수. 설정 전에는 보고를 저장하거나 공유하지 않습니다.
+OWNER = os.getenv("REPORT_OWNER_ID", "").strip()
+TARGET = os.getenv("REPORT_CHAT_ID", "").strip()
 
 
 def is_allowed(update):
     user = update.effective_user
-    return user is not None and (not ALLOWED_USER_IDS or user.id in ALLOWED_USER_IDS)
+    return bool(update.message and user and update.effective_chat.type == "private"
+                and str(user.id) == OWNER and not user.is_bot)
+
+
+async def joined(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    event = update.my_chat_member
+    if (not OWNER.isdecimal() or event.chat.type not in ("group", "supergroup")
+            or event.new_chat_member.status not in ("member", "administrator")
+            or event.old_chat_member.status in ("member", "administrator")):
+        return
+    await context.bot.send_message(chat_id=int(OWNER), text=(
+        f"봇이 추가된 방: {event.chat.title}\nREPORT_CHAT_ID 설정값: {event.chat.id}\n"
+        "취합방이 맞는지 확인하고 Render에 등록하세요. 자동 변경되지 않습니다."))
+
+
+async def target_info(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update):
+        return
+    if not re.fullmatch(r"-[1-9][0-9]*", TARGET):
+        await update.message.reply_text("REPORT_CHAT_ID를 설정하세요.")
+        return
+    chat = await context.bot.get_chat(int(TARGET))
+    await update.message.reply_text(f"결과 전송 방: {chat.title} ({chat.id})")
 
 
 # 전체 명단: 이름 뒤 숫자도 정확히 검사합니다.
@@ -127,6 +143,7 @@ MEMBERS = {
     "창조/3/정가은",
     "창조/3/조서희",
     "창조/3/조원진",
+    "창조/3/최지나",
     "창조/3/하세린",
     "창조/3/한수연2",
     "창조/3/지정우",
@@ -165,14 +182,14 @@ MEMBERS = {
     "창조/5/박유찬",
     "창조/5/박평화",
     "창조/5/신정민",
+    "창조/5/우서영",
     "창조/5/이정인",
     "창조/5/이주미",
     "창조/5/장아원",
     "창조/5/장은혜",
     "창조/5/장혜진",
-    "창조/5/주혜진" ,
-    "창조/5/우서영" ,
     "창조/5/전덕성",
+    "창조/5/주혜진",
     "창조/5/유은섭",
     "창조/6/최보선",
     "창조/6/손주연",
@@ -606,7 +623,7 @@ def calculate_missing(reported):
 
 def make_missing_message(missing):
     if not missing:
-        return "🎉 전원 보고 완료!"
+        return ""
     lines = ["[미보고명단]"]
     current_team = None
     for person in missing:
@@ -632,7 +649,7 @@ def make_format_message(cycle_id):
 
 # /myid는 사용 권한 설정 전에도 자기 자신의 숫자 ID만 확인할 수 있습니다.
 async def myid(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_message is not None and update.effective_user is not None:
+    if update.message and update.effective_chat.type == "private" and update.effective_user:
         await update.effective_message.reply_text(f"내 텔레그램 사용자 ID: {update.effective_user.id}")
 
 
@@ -646,11 +663,6 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if cycle_id is None:
         await send_not_active_message(message)
         return
-    try:
-        reported = await asyncio.to_thread(load_reported, cycle_id)
-    except Exception:
-        await message.reply_text("⚠️ 저장된 보고 기록을 불러오는 중 오류가 발생했습니다.")
-        return
     await reply_in_chunks(message,
         "✅ 미보고 확인봇이 실행 중입니다.\n\n"
         "한 줄에 한 사람씩 전체 양식으로 보내 주세요.\n"
@@ -658,27 +670,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "틀린 보고는 이름과 오류 이유를 안내합니다.\n\n"
         "일요일·월요일은 같은 회차, 수요일·목요일은 같은 회차입니다.\n"
         "월요일·목요일에도 전날 기록이 유지됩니다.\n\n"
-        "/status : 현재 미보고 명단\n/reset : 현재 회차 기록 초기화\n/remove 창조/구역/이름 : 한 사람 보고 취소\n/myid : 내 텔레그램 숫자 ID 확인")
+        "/target : 결과를 보낼 취합방 확인\n/reset : 현재 회차 기록 초기화\n/remove 창조/구역/이름 : 한 사람 보고 취소\n/myid : 내 텔레그램 숫자 ID 확인")
     await reply_in_chunks(message, make_format_message(cycle_id))
-    await reply_in_chunks(message, make_missing_message(calculate_missing(reported)))
 
-
-async def status(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not is_allowed(update):
-        return
-    message = update.effective_message
-    if message is None:
-        return
-    cycle_id = get_current_cycle_id()
-    if cycle_id is None:
-        await send_not_active_message(message)
-        return
-    try:
-        reported = await asyncio.to_thread(load_reported, cycle_id)
-    except Exception:
-        await message.reply_text("⚠️ 저장된 보고 기록을 불러오는 중 오류가 발생했습니다.")
-        return
-    await reply_in_chunks(message, make_missing_message(calculate_missing(reported)))
 
 
 async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -700,8 +694,17 @@ async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def ping(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_message:
-        await update.effective_message.reply_text("✅ 봇 응답 정상" if is_allowed(update) else "⚠️ 보고 권한이 없습니다.")
+    if is_allowed(update):
+        await update.message.reply_text("✅ 봇 응답 정상")
+
+
+async def publish(bot, text):
+    while text:
+        n = len(text) if len(text) <= 1800 else text.rfind("\n", 0, 1800)
+        if n <= 0:
+            n = 1800
+        await bot.send_message(chat_id=int(TARGET), text=text[:n], disable_web_page_preview=True)
+        text = text[n:].lstrip("\n")
 
 
 async def check(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -719,19 +722,16 @@ async def check(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = re.sub(r"^/report(?:@\w+)?(?:\s+|$)", "", message.text or "", count=1)
     valid_reported, invalid = parse_report_text(text, cycle_id)
     logger.info("보고 수신 정상 %d건 오류 %d건", len(valid_reported), len(invalid))
-    if invalid and not valid_reported:
-        await reply_in_chunks(message, format_invalid_reports(invalid, cycle_id))
-
-    if not valid_reported:
-        if not invalid:
-            await message.reply_text(
-                "⚠️ 보고 양식으로 확인할 수 있는 줄이 없습니다.\n"
-                "한 줄에 한 사람씩 전체 보고 문구를 보내 주세요.\n"
-                "예: 그외/창조/3/김애림/대체/영상/줌\n"
-                "예: 창조/3/김애림/구두전달/말씀전달"
-            )
+    if not valid_reported and not invalid:
         return
-
+    if not re.fullmatch(r"-[1-9][0-9]*", TARGET):
+        await message.reply_text("취합방 설정 전입니다. REPORT_CHAT_ID 등록 후 다시 보내세요.")
+        return
+    # 사적인 대화나 링크가 양식 오류로 단체방에 게시되는 것을 방지
+    if any("://" in raw or ("창조" not in raw and raw.count("/") < 3)
+           for _, _, raw, _ in invalid):
+        await message.reply_text("보고 외 내용이 섞여 있어 저장·전송하지 않았어요. 보고 줄만 보내 주세요.")
+        return
     try:
         accumulated = await asyncio.to_thread(load_reported, cycle_id)
         already = valid_reported & accumulated
@@ -742,28 +742,23 @@ async def check(update: Update, context: ContextTypes.DEFAULT_TYPE):
             updated = await asyncio.to_thread(load_reported, cycle_id)
     except Exception:
         logger.exception("보고 저장 또는 조회 실패")
-        await message.reply_text("⚠️ 보고는 받았지만 저장 여부를 확인하지 못했습니다. /status로 확인해 주세요.")
-        if invalid:
-            await reply_in_chunks(message, format_invalid_reports(invalid, cycle_id))
+        await message.reply_text("⚠️ 보고 저장 여부를 확인하지 못해 취합방에 전송하지 않았습니다.")
         return
+    if valid_reported - updated:
+        await message.reply_text("⚠️ 일부 보고 저장을 확인하지 못해 전송을 중단했습니다.")
+        return
+    parts = []
     if invalid:
-        await reply_in_chunks(message, format_invalid_reports(invalid, cycle_id))
-    unconfirmed = valid_reported - updated
-    if unconfirmed:
-        await reply_in_chunks(message, "⚠️ 저장 확인이 안 된 사람\n" + "\n".join(sorted(unconfirmed, key=member_sort_key)))
-    already &= updated
-    newly_added &= updated
-    if newly_added and not already:
-        await send_chunk(message, f"✅ {len(newly_added)}명 보고 완료 · 미보고 {len(MEMBERS - updated)}명")
+        parts.append(format_invalid_reports(invalid, cycle_id))
     if already:
-        notice = "ℹ️ 이미 보고 완료된 사람\n\n" + "\n".join(sorted(already, key=member_sort_key))
-        if newly_added:
-            notice += "\n\n✅ 새로 보고 완료\n\n" + "\n".join(sorted(newly_added, key=member_sort_key))
-        await reply_in_chunks(message, notice)
-    await reply_in_chunks(message, make_missing_message(calculate_missing(updated)))
-
-
-
+        parts.append("ℹ️ 이미 보고 완료된 사람\n\n" + "\n".join(sorted(already, key=member_sort_key)))
+    parts.append(make_missing_message(calculate_missing(updated)))
+    try:
+        for part in parts:
+            await publish(context.bot, part)
+    except Exception:
+        logger.exception("취합방 전송 실패")
+        await message.reply_text("⚠️ 집계 후 전송 오류입니다. 일부만 올라갔을 수 있으니 취합방과 전송 권한을 확인하세요.")
 
 
 def delete_reported_member(cycle_id, member):
@@ -813,20 +808,20 @@ async def remove_report(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await asyncio.to_thread(delete_reported_member, cycle_id, member)
         updated = await asyncio.to_thread(load_reported, cycle_id)
     except Exception:
-        await message.reply_text("⚠️ 보고 취소 또는 결과 확인 중 오류가 발생했습니다. /status로 현재 상태를 확인해 주세요.")
+        await message.reply_text("⚠️ 보고 취소 또는 결과 확인 중 오류가 발생했습니다. 저장 상태를 확인해 주세요.")
         return
     if member in updated:
         await message.reply_text("⚠️ 해당 사람이 여전히 보고 완료 상태입니다. 새 보고가 들어왔는지 확인해 주세요.")
         return
     await message.reply_text(f"↩️ 보고 완료 취소\n\n{member}\n\n현재 회차의 미보고 명단으로 되돌렸습니다.")
-    await reply_in_chunks(message, make_missing_message(calculate_missing(updated)))
+
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
     if context.error:
         if isinstance(update, Update) and update.effective_message and is_allowed(update):
             try:
-                await update.effective_message.reply_text("⚠️ 처리 중 오류가 발생했습니다. /status로 결과를 확인해 주세요.")
+                await update.effective_message.reply_text("⚠️ 처리 중 오류가 발생했습니다. 취합방을 확인해 주세요.")
             except Exception:
                 logger.warning("오류 안내 전송 실패")
         logger.error("텔레그램 업데이트 처리 중 오류 발생", exc_info=(type(context.error), context.error, context.error.__traceback__))
@@ -844,7 +839,7 @@ def validate_environment():
         raise RuntimeError("SUPABASE_KEY에는 sb_secret_ 키 또는 service_role 키를 입력해야 합니다.")
 
 
-UPDATES = ["message", "edited_message"]
+UPDATES = ["message", "my_chat_member"]
 WEBHOOK_PATH = "telegram"
 
 
@@ -991,10 +986,11 @@ def main():
     app.add_handler(CommandHandler("report", check))
     app.add_handler(CommandHandler("myid", myid))
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("status", status))
+    app.add_handler(CommandHandler("target", target_info))
+    app.add_handler(ChatMemberHandler(joined, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(CommandHandler("reset", reset, filters=filters.UpdateType.MESSAGE))
     app.add_handler(CommandHandler("remove", remove_report, filters=filters.UpdateType.MESSAGE))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, check))
+    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.ChatType.PRIVATE & filters.TEXT & ~filters.COMMAND, check))
     app.add_error_handler(error_handler)
     logger.info("미보고 확인봇 웹훅 실행 시작")
     asyncio.run(serve(app))
